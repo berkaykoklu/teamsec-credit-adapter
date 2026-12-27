@@ -15,12 +15,13 @@ flowchart LR
 
 | Klasör | İş |
 |---|---|
-| `external_bank/` | Simüle edilen banka. Veriyi temizlemez, CSV'deki metni aynen verir |
-| `adapter/rust_core/` | `normalize.rs` tek değer, `engine.rs` dosya kuralları, `profile.rs` istatistik |
+| `external_bank/` | Simüle edilen banka. Veriyi temizlemez, CSV'deki metni aynen verir. Satır numarası kaymışsa `_line` ile gerçek satırı ekler |
+| `adapter/rust_core/` | `normalize.rs` tek değer, `engine.rs` dosya kuralları, `evidence.rs` örnek satırlar, `profile.rs` istatistik |
 | `adapter/sync.py` | Kuyruk ve sync adımları |
 | `adapter/warehouse.py` | Atomik değiştirme ve okuma |
 | `adapter/tenancy.py` | Banka verisine giden tek kapı |
-| `adapter/llm.py` | Opsiyonel LLM eşleme |
+| `adapter/llm.py` | Opsiyonel LLM eşleme (Anthropic ya da OpenAI) |
+| `adapter/columns.py` | LLM'in sütun adı önerilerini kontrol eder ve saklar |
 | `api/` | REST API, JWT, arayüz |
 
 ## Sync adımları
@@ -28,10 +29,11 @@ flowchart LR
 1. Bankadan sürümü al. Sürüm, iki dosyanın içerik özetidir. Aynıysa bitir.
 2. Kredi ve ödeme dosyalarını diske indir (gzip NDJSON).
 3. Sürümü tekrar sor. Değiştiyse dur, çünkü iki dosya farklı sürümden olabilir.
-4. Rust dosyaları okur, düzeltir, doğrular ve temiz dosya üretir.
-5. Satır sayısını bankanın verdiği sayıyla karşılaştır.
-6. Hata varsa **reddet**. Veri ambarına hiç dokunulmaz.
-7. Hata yoksa tek transaction'da eskiyi sil, yeniyi yaz, profili güncelle.
+4. Tanınmayan sütun adı varsa kayıtlı ya da kontrolden geçen eşlemeyi uygula.
+5. Rust dosyaları okur, düzeltir, doğrular ve temiz dosya üretir.
+6. Satır sayısını bankanın verdiği sayıyla karşılaştır.
+7. Hata varsa **reddet**. Veri ambarına hiç dokunulmaz.
+8. Hata yoksa tek transaction'da eskiyi sil, yeniyi yaz, profili güncelle.
 
 Worker her 10 saniyede bir bankalara sürüm sorar. Banka iki dosyayı art arda gönderir ve yeni krediler eski ödemelerle birleşmemelidir. Bu yüzden:
 
@@ -82,7 +84,7 @@ Bu bir varsayımdır. 220 kredide süre hesabı kredi dosyasına, 429 kredide ik
 
 ### Bankanın verisi her zaman saklanır
 
-Her satırda `bank_row` sütunu vardır. Bankanın gönderdiği değerleri, normalizasyondan önceki haliyle JSON olarak tutar (sütun sırası korunmaz). Böylece `2025-09-05` tarihinin bankadan `20250905` olarak geldiği görülebilir. Arayüzde bir kredi aranınca iki değer yan yana çıkar.
+Her satırda `bank_row` sütunu vardır. Bankanın gönderdiği değerleri, normalizasyondan önceki haliyle JSON olarak tutar (sütun sırası korunmaz). Anahtarlar bizim sütun adlarımızdır, dosyadaki farklı adlar `SyncRun.column_names` içindedir. Böylece `2025-09-05` tarihinin bankadan `20250905` olarak geldiği görülebilir. Arayüzde bir kredi aranınca iki değer yan yana çıkar.
 
 Bedeli: 200 MB testinde ödeme tablosu yaklaşık 1 GB büyüdü ve yükleme 40 saniyeden yaklaşık 60 saniyeye çıktı. Denetlenebilir veri için kabul ettik.
 
@@ -99,12 +101,18 @@ Bedeli: 200 MB testinde ödeme tablosu yaklaşık 1 GB büyüdü ve yükleme 40 
 - RLS kuralı ana tablodadır. Partition'a doğrudan erişim yetkisi yoktur.
 - Tablo sahibinin şifresi sadece kurulum adımında kullanılır.
 
-### Rust üç geçiş yapar
+### Rust dosyaları sırayla okur
 1. **Krediler:** kredi numaraları ve oran sütunlarının birimi
 2. **Ödemeler:** kredisi var mı, tekrar var mı, plan toplamları
 3. **Krediler:** alan kuralları ve plana göre düzeltme
+4. **İki dosya, sadece sorun varsa:** doğrulama ekranı için örnek satırlar. 209 MB'lık planda en çok yaklaşık 3 saniye sürer
 
-Satırlar tek tek okunur. Bellekte sadece kredi numaraları ve tekrar kontrolü için taksit başına küçük bir anahtar kalır.
+Satırlar tek tek okunur. Bellekte sadece kredi numaraları, tekrar kontrolü için taksit başına küçük bir anahtar ve seçilen örnekler kalır.
+
+### Her sorun dosyadan örnekle gösterilir
+Kural adı tek başına sorunu anlatmaz. Doğrulama ekranı her kural için açıklama ve en çok 3 örnek gösterir: ham CSV satırı, satır numarası ve işaretli hücre. Plana bağlı kurallarda kredinin taksitleri de görünür.
+
+Örnekler `sync_run.examples` alanında saklanır ve RLS ile korunur. Reddedilen dosya ambara yazılmadığı için örnekler ambardan okunamaz.
 
 ### Kuyruk PostgreSQL'dedir
 Celery ve Redis eklemedik. İş sayısı az, sıra tablosu yeterli. Aynı banka ve kredi tipi için tek sync çalışır (advisory lock). Worker ölürse kilit kendiliğinden açılır ve yarım kalan iş "teknik hata" olur.
@@ -138,12 +146,12 @@ Celery ve Redis eklemedik. İş sayısı az, sıra tablosu yeterli. Aynı banka 
 
 - `bank_row` disk alanını büyütür. Çok büyük portföylerde ayrı bir ham veri tablosu ya da dosya deposu daha uygun olur.
 - Sorun listesi her kural için en çok 100 örnek saklar. Toplam sayılar tamdır.
-- Doğrulama ekranı her kural için en çok 3 örneği, bankanın dosyasındaki ham satırlarla gösterir. Bu satırlar `sync_run.examples` alanında durur ve RLS ile korunur. Reddedilen dosyanın örnekleri de saklanır.
+- `sync_run.examples` eski sync'ler için de kalır. Uzun süreli kullanımda silme süresi belirlenmelidir.
 - Veri ambarı sadece son durumu tutar, çünkü istenen budur. Geçmiş analizi için sürüm tablosu gerekir.
 - İndirilen dosya geçici olarak diske yazılır. Disk alanı gerekir.
 - Banka servisi tek süreç çalışır. Bu bir simülasyondur.
 - Canlı kullanım için önüne HTTPS gerekir. Token tarayıcıda `sessionStorage` içindedir, sayfada sadece kendi script'lerimiz çalışır (CSP).
 - Tutarlar arası mantık kontrolü sınırlıdır. Örneğin taksit tutarı ile bileşenlerinin toplamı karşılaştırılmaz, çünkü maskeli veride bu toplam çoğu satırda tutmaz.
-- Kabul edilen yanlış bir LLM eşlemesi için arayüzde silme ekranı yoktur, kayıt veritabanından silinir.
+- Kabul edilen yanlış bir LLM durum değeri eşlemesi için arayüzde silme ekranı yoktur, kayıt veritabanından silinir.
 - Şifre deneme sınırı her web süreci için ayrı sayılır.
 - LLM bağlantısı gerçek anahtarla sadece OpenAI (`gpt-6-luna`) ile denendi. Anthropic bağlantısı sahte servisle test edildi.

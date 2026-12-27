@@ -13,6 +13,7 @@ from django.db import connection, transaction
 from adapter.models import SyncRun
 from adapter.tenancy import TenantScopeError, tenant_scope
 from api.views import TokenView
+from tests import data
 
 TABLES = [
     "warehouse.credit",
@@ -21,6 +22,7 @@ TABLES = [
     "adapter_datasetprofile",
     "adapter_syncissue",
     "adapter_categorymapping",
+    "adapter_columnmapping",
 ]
 
 
@@ -30,17 +32,23 @@ class Closed:
     def classify(self, value):
         return "CLOSED"
 
+    def match_columns(self, source, target):
+        return {"faiz_orani": "nominal_interest_rate"}
+
 
 @pytest.fixture
 def two(banks):
     for b in banks[:2]:
         # A mapping and a correction, so that every tenant table has rows of both banks.
         change = {"loan_status_code": "KPL", "total_installment_count": "9"}
-        assert b.load(5, prefix=b.bank, credit=change, classifier=Closed())["status"] == "SUCCEEDED"
+        credits = data.credits(5, prefix=b.bank, **change).replace(b"nominal_interest_rate", b"faiz_orani")
+        b.upload("RETAIL", "credits", credits)
+        b.upload("RETAIL", "payments", data.payments(5, b.bank))
+        assert b.sync(classifier=Closed())["status"] == "SUCCEEDED"
     return banks[:2]
 
 
-@pytest.mark.parametrize("path", ["data", "profiling", "summary", "sync", "category-mappings"])
+@pytest.mark.parametrize("path", ["data", "profiling", "summary", "sync", "category-mappings", "column-mappings"])
 def test_other_tenant_in_the_query_gives_403(two, path):
     r = two[0].get(path, tenant_id="BANK002", loan_type="RETAIL")
     assert r.status_code == 403

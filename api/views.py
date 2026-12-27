@@ -1,15 +1,16 @@
 import json
 
 from django.contrib.auth import authenticate
+from django.db import IntegrityError
 from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from adapter import sync, warehouse
+from adapter import columns, sync, warehouse
 from adapter.bank_client import BankClient, BankError
-from adapter.models import CategoryMapping, DatasetProfile, LoanType, SyncIssue, SyncRun, TenantUser
+from adapter.models import CategoryMapping, ColumnMapping, DatasetProfile, LoanType, SyncIssue, SyncRun, TenantUser
 from adapter.tenancy import tenant_scope
 from api.auth import create_token
 
@@ -138,7 +139,8 @@ class DataView(TenantView):
         page, more = rows[:limit], len(rows) > limit
         after = json.dumps([page[-1][k] for k in warehouse.KEYS[dataset]]) if more else None
         with tenant_scope(tenant_id):
-            loaded = DatasetProfile.objects.filter(loan_type=loan_type).first()
+            profiles = DatasetProfile.objects.select_related("run").defer("run__examples")
+            loaded = profiles.filter(loan_type=loan_type).first()
         total = getattr(loaded, "credit_rows" if dataset == "credits" else "payment_rows", 0)
         return Response(
             {
@@ -147,6 +149,7 @@ class DataView(TenantView):
                 "dataset": dataset,
                 "total": total,
                 "loaded_at": loaded and loaded.loaded_at,
+                "column_names": loaded.run.column_names.get(dataset, {}) if loaded else {},
                 "next_after": after,
                 "items": page,
             }
@@ -197,6 +200,49 @@ class MappingView(TenantView):
         with tenant_scope(self.tenant(request.query_params)):
             fields = ["source_value", "code", "status", "model", "created_at"]
             return Response({"items": list(CategoryMapping.objects.order_by("-created_at").values(*fields)[:200])})
+
+
+class ColumnMappingView(TenantView):
+    def get(self, request):
+        with tenant_scope(self.tenant(request.query_params)):
+            fields = ["id", "loan_type", "dataset", "source", "target", "status", "reasons", "samples", "model"]
+            fields += ["created_at", "decided_by"]
+            items = list(ColumnMapping.objects.order_by("-created_at", "id").values(*fields)[:200])
+        targets = {t: {d: columns.schema_of(t, d) for d in sync.DATASETS} for t in LoanType.values}
+        return Response({"items": items, "targets": targets})
+
+    def post(self, request, mapping_id):
+        """The user accepts, corrects or refuses. After the last open decision of a file, a new sync starts."""
+        data = request.data if isinstance(request.data, dict) else {}
+        tenant_id = self.tenant(data)
+        if not isinstance(data.get("accept"), bool):
+            raise ValidationError({"accept": "use true or false"})
+        Status = ColumnMapping.Status
+        try:
+            with tenant_scope(tenant_id):
+                m = ColumnMapping.objects.filter(id=mapping_id).first()
+                if m is None:
+                    raise NotFound("there is no such column")
+                same_file = ColumnMapping.objects.filter(
+                    loan_type=m.loan_type, dataset=m.dataset, signature=m.signature
+                )
+                # Two decisions at the same time must not both see the other one as open.
+                m = next(row for row in same_file.select_for_update().order_by("id") if row.id == mapping_id)
+                if data["accept"]:
+                    target = data.get("target", m.target)
+                    if target not in columns.schema_of(m.loan_type, m.dataset):
+                        raise ValidationError({"target": "use a column name of the schema"})
+                    if target != m.target:
+                        m.target, m.reasons = target, []  # the reasons were for the old target
+                m.status = Status.ACCEPTED if data["accept"] else Status.REJECTED
+                m.decided_by = request.user.username
+                m.save(update_fields=["target", "reasons", "status", "decided_by"])
+                open_decisions = same_file.filter(status=Status.PENDING).count()
+        except IntegrityError:
+            return Response({"detail": "a different column has this name already"}, status=409)
+        if not open_decisions:
+            sync.request_sync(tenant_id, m.loan_type, force=True)
+        return Response({"id": m.id, "status": m.status, "open_decisions": open_decisions})
 
 
 class UploadView(TenantView):

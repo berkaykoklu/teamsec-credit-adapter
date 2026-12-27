@@ -78,7 +78,7 @@ def clean():
     with connections["owner"].cursor() as cur:
         cur.execute(
             "TRUNCATE warehouse.credit, warehouse.payment, adapter_syncrun, adapter_syncissue, "
-            "adapter_datasetprofile, adapter_categorymapping CASCADE"
+            "adapter_datasetprofile, adapter_categorymapping, adapter_columnmapping CASCADE"
         )
     for path in sorted(Path(_bank_dir.name).rglob("*"), reverse=True):
         path.rmdir() if path.is_dir() else path.unlink()

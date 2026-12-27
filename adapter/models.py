@@ -50,6 +50,7 @@ class SyncRun(models.Model):
     summary = models.JSONField(default=list)
     formats = models.JSONField(default=dict)
     examples = models.JSONField(default=list)  # source rows for a few issues of each rule
+    column_names = models.JSONField(default=dict)  # {dataset: {our name: name in the file}}, only renamed columns
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True)
     finished_at = models.DateTimeField(null=True)
@@ -109,3 +110,37 @@ class CategoryMapping(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["tenant", "source_key"], name="one_mapping_per_value")]
+
+
+class ColumnMapping(models.Model):
+    """One unknown column of one file structure. It is the cache, the audit log and the approval list."""
+
+    class Status(models.TextChoices):
+        ACCEPTED = "ACCEPTED"
+        PENDING = "PENDING"  # a check failed, the user decides
+        REJECTED = "REJECTED"  # refused by the user, or the model found no target
+
+    tenant = models.ForeignKey(Tenant, models.CASCADE)
+    loan_type = models.CharField(max_length=10, choices=LoanType)
+    dataset = models.CharField(max_length=10)
+    signature = models.CharField(max_length=64)  # hash of the column names of the file
+    source = models.CharField(max_length=200)
+    target = models.CharField(max_length=40, blank=True)
+    status = models.CharField(max_length=10, choices=Status)
+    reasons = models.JSONField(default=list)
+    samples = models.JSONField(default=list)
+    model = models.CharField(max_length=60, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_by = models.CharField(max_length=150, blank=True)  # empty: the checks decided
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "loan_type", "dataset", "signature", "source"], name="one_mapping_per_column"
+            ),
+            models.UniqueConstraint(
+                fields=["tenant", "loan_type", "dataset", "signature", "target"],
+                condition=Q(status="ACCEPTED"),
+                name="one_column_per_target",
+            ),
+        ]
