@@ -1,0 +1,41 @@
+{% load static %}<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kredi Veri Adaptörü</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{% static 'app.css' %}">
+  <script src="{% static 'vendor/chart.umd.min.js' %}" defer></script>
+  <script src="{% static 'app.js' %}" defer></script>
+</head>
+<body>
+  <form id="login" class="login" hidden>
+    <h1>Kredi Veri Adaptörü</h1>
+    <label>Kullanıcı adı <input name="username" autocomplete="username" required></label>
+    <label>Şifre <input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Giriş yap</button>
+    <p class="error" role="alert"></p>
+  </form>
+
+  <div id="app" hidden>
+    <header>
+      <strong id="bank"></strong>
+      <div class="segment" role="group" aria-label="Kredi tipi">
+        <button data-type="RETAIL">Bireysel</button>
+        <button data-type="COMMERCIAL">Ticari</button>
+      </div>
+      <button id="logout" class="link">Çıkış</button>
+    </header>
+    <nav aria-label="Bölümler">
+      <button data-tab="overview">Genel bakış</button>
+      <button data-tab="load">Yükleme ve sync</button>
+      <button data-tab="issues">Doğrulama</button>
+      <button data-tab="data">Veri</button>
+      <button data-tab="profile">Profil</button>
+      <button data-tab="mappings">AI eşlemeleri</button>
+    </nav>
+    <main id="main" aria-live="polite"></main>
+  </div>
+</body>
+</html>
