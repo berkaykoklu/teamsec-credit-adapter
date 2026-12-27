@@ -45,9 +45,7 @@ Düzenlenmiş özetlerdir, birebir alıntı değildir.
 
 ## Kendi incelemem
 
-<!-- ŞABLON: köşeli parantezleri doldur, yapmadığın maddeyi sil, sonra bu satırı sil. -->
-
-- **Okuduğum dosyalar:** [örnek: `adapter/sync.py`, `adapter/tenancy.py`]
-- **Elle denediklerim:** Arayüzden hatalı dosya yükleme. [ekle / düzelt]
-- **Değiştirdiğim veya değiştirttiğim yer:** Doğrulama ekranı. Uyarıların nedeni anlaşılmıyordu, dosyadan örnek istedim. [ekle / düzelt]
-- **Verdiğim kararlar:** Bankanın gönderdiği değerler saklanır. Taksit sayısında ödeme planı esas alınır. [ekle / düzelt]
+- **İncelediğim dosyalar:** `adapter/sync.py`, `adapter/warehouse.py`, `adapter/tenancy.py`, `adapter/llm.py` ve Rust çekirdeğindeki normalizasyon ve doğrulama akışı.
+- **Elle denediklerim:** Hatalı dosya yükleme, doğrulama ekranındaki hata örnekleri, LLM ile sütun eşleme ve yükleme sonrasında verilerin doğru şekilde ambara aktarılması. Tarayıcı üzerinden farklı senaryoları kontrol ettim.
+- **Değiştirdiğim veya değiştirttiğim yer:** Doğrulama ekranı. Sadece hata kodu göstermek kullanıcı için yeterli değildi. Her hatanın hangi satırdan kaynaklandığını, ham veriyi ve sorunlu hücreyi gösterecek şekilde geliştirilmesini istedim. Ayrıca sütun eşlemede LLM önerilerinin doğrudan kabul edilmemesini sağladım.
+- **Verdiğim kararlar:** Bankanın gönderdiği ham verinin hiçbir zaman kaybolmaması gerektiğine karar verdim. Bu yüzden orijinal ve düzeltilmiş değerleri ayrı tuttum. Taksit sayılarında ödeme planını esas aldım. Finansal toplamları etkileyebilecek eksik verilerin uyarı değil, yüklemeyi reddeden hata olması gerektiğini belirledim. LLM’in karar verici değil, öneri sunan bir bileşen olarak kalmasını tercih ettim.
