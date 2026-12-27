@@ -1,0 +1,8 @@
+.git
+.env
+.venv
+data
+staticfiles
+**/target
+**/__pycache__
+**/*_masked.csv
