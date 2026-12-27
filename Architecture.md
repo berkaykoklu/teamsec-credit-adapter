@@ -40,6 +40,27 @@ Worker her 10 saniyede bir bankalara sürüm sorar. Banka iki dosyayı art arda 
 ### Tek kritik hata bütün yüklemeyi reddeder
 ABS analizinde portföy toplamı önemlidir. Hatalı satırı atlarsak toplam sessizce eksik kalır. Eski ve doğru veri, yeni ve eksik veriden iyidir. Şüpheli ama kesin olmayan durumlar **uyarı** olur ve yüklemeyi durdurmaz.
 
+### Taksit sayılarında ödeme planı esas alınır
+
+Kredi dosyası ile ödeme planı 29.870 kredinin 26.043'ünde farklı taksit sayısı verir. **Aynı kredi iki dosyada da varsa ödeme planını doğru kabul ettik.** Nedenleri:
+
+| Kontrol | Sonuç |
+|---|---|
+| Kredi dosyası kendi içinde tutarlı mı? (toplam = ödenen + kalan) | 18.851 kredide tutarsız |
+| Vade tarihi, planın son taksitine eşit mi? | 29.870 kredinin hepsinde eşit |
+| İlk ödeme tarihi, planın ilk taksitine eşit mi? | 28.596 kredide eşit, 1.274 kredide farklı |
+| İlk ödeme ile vade arasındaki süre kaç taksit eder? | Toplamı farklı olan 16.507 kredinin %96'sında planla aynı |
+
+Örnek (`LOAN_004499`): Kredi dosyası toplam 4, ödenen 2, kalan 1 der. Planda 5 taksit vardır, 3'ü ödenmiştir. İlk ödeme 07.05.2025, vade 05.09.2025: bu 5 aylık taksit eder.
+
+Kural:
+
+- Düzeltme sadece plan eksiksizse yapılır: taksitler 1'den n'e kadar tam, hatalı satır yok.
+- Her düzeltme raporda `INSTALLMENT_COUNT_FROM_PLAN` olarak sayılır. Eski ve yeni değer örneklerde görünür.
+- İlk ödeme tarihi planla uyuşmayan krediler ayrıca uyarı alır (`FIRST_PAYMENT_NOT_IN_PLAN`).
+
+Bu bir varsayımdır. 220 kredide süre hesabı kredi dosyasına, 429 kredide ikisine de uymaz. Canlı kullanımdan önce bankayla doğrulanmalıdır.
+
 ### Atomik değiştirme
 `DELETE` ve `INSERT` aynı transaction içindedir. Okuyan kullanıcı commit'e kadar eski veriyi görür. PostgreSQL, RLS açık tabloda `COPY FROM` komutuna izin vermez. Bu yüzden veri önce geçici tabloya `COPY` ile, sonra `INSERT ... SELECT` ile RLS kuralından geçerek yazılır.
 
@@ -78,8 +99,7 @@ Celery ve Redis eklemedik. İş sayısı az, sıra tablosu yeterli. Aynı banka 
 ## Örnek verideki bulgular
 
 - Tarihler iki formatta: kredilerde `20250901`, planda `2025-09-01`.
-- Vade tarihi, bütün kredilerde planın son taksitine eşit. Bu yüzden plan güvenilir kaynak kabul edildi.
-- 26.043 kredide taksit sayıları planla uyuşmuyor. Plan eksiksizse (1'den n'e kadar, hatasız) sayılar plandan düzeltilir.
+- 26.043 kredide taksit sayıları ödeme planıyla uyuşmuyor. Kararımız aşağıda.
 - 3.002 kredide kalan borç ilk tutardan büyük. Doğru değer bilinmediği için sadece uyarı verilir. Neden büyük olasılıkla maskeleme.
 - Ticari faiz en çok 8,03, bireysel faiz 44 ile 100 arasında. Ticari faiz aylık olabilir. Bankaya sorulmalı, veri değiştirilmedi.
 - `customer_type` için `T` ve `V` kodlarının anlamı belgede yok. Kodlar olduğu gibi saklanır.

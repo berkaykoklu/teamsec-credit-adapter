@@ -23,7 +23,16 @@ Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 |---|---|---|
 | İlk öneri düz bir ortak tabloydu. Yük altında bir bankanın yüklemesi diğerlerinin tablosunu da büyütürdü | Berkay yükü sordu | Bankaya ve kredi tipine göre partition |
 | Yanlış şifre 401 yerine 403 dönüyordu | Otomatik test | `TokenView` düzeltildi |
+| AI, taksit süresini takvim ayı sayarak hesapladı ve kredilerin %3'ünde kredi dosyasını haklı gösterdi. `LOAN_004692` planında Temmuz ayında iki taksit var, yöntem yanlıştı | Berkay ham satırları istedi, örnek satırlarda görüldü | Gün farkıyla yeniden hesaplandı: oran %1,3 |
 | LLM filtresi iki kelimelik bir müşteri adını kategori sanabiliyordu. Kayık bir satırda ad dış servise giderdi | Claude, kendi kodunu ikinci kez incelerken | Dosyada başka hata varsa model çağrılmaz, testi eklendi |
+
+## AI ile birlikte verilen veri kararı
+
+AI, taksit sayılarını ödeme planından düzelten kuralı yazdı ve bunun iddialı bir karar olduğunu belirtti. Berkay kabul etmeden önce örnek ve ham satır istedi. Berkay'ın değerlendirmesi:
+
+> Kredi dosyası kendi içinde bile tutarsız duruyor. İlk ödeme ve vade tarihleri ise ödeme planıyla örtüşüyor. Ay hesabı yapınca da ödeme planı doğru görünüyor. Sonuç olarak krediler eşleştiği takdirde ödeme planını doğru kabul edebiliriz, ancak bunu raporda belirtelim.
+
+Sayılar ve sınırlar: [Architecture.md](Architecture.md), "Taksit sayılarında ödeme planı esas alınır".
 
 ## Çıktı nasıl doğrulandı?
 
@@ -38,5 +47,5 @@ Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 > Teslimden önce bu bölümü kendi cümlelerinle yaz ve bu notu sil.
 
 - **Kendi incelemem:** TODO. Hangi dosyaları okudun, neyi değiştirdin?
-- **AI'a katılmadığım yer:** TODO. Örnek soru: Taksit sayısının plandan düzeltilmesi doğru mu, yoksa sadece uyarı mı olmalı?
+- **AI'a katılmadığım yer:** TODO.
 - **Bilinçli olarak AI kullanmadığım kısımlar:** TODO
