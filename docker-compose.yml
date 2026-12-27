@@ -1,0 +1,66 @@
+x-app: &app
+  build: .
+  image: teamsec-credit-adapter
+  environment: &env
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?copy .env.example to .env}
+    JWT_SECRET: ${JWT_SECRET:?}
+    DB_HOST: db
+    DB_APP_PASSWORD: ${DB_APP_PASSWORD:?}
+    BANK_URL: http://bank:9000
+    BANK_API_KEYS: ${BANK_API_KEYS:?}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${DB_SUPERUSER_PASSWORD:?}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ./deploy:/deploy:ro
+      - ./deploy/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    healthcheck:
+      # The database exists only after init-db.sh.
+      test: ["CMD", "psql", "-U", "postgres", "-d", "teamsec", "-h", "127.0.0.1", "-c", "SELECT 1"]
+      interval: 3s
+      retries: 30
+
+  bank:
+    <<: *app
+    command: uvicorn external_bank.app:app --host 0.0.0.0 --port 9000
+    environment:
+      BANK_API_KEYS: ${BANK_API_KEYS:?}
+      BANK_DATA_DIR: /data/bank
+    volumes: ["bank:/data/bank"]
+
+  setup:
+    <<: *app
+    command: sh -c "python manage.py migrate --database owner && python manage.py seed_demo"
+    environment:
+      <<: *env
+      # Only this container has the password of the table owner.
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?}
+    depends_on:
+      db: { condition: service_healthy }
+
+  web:
+    <<: *app
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      bank: { condition: service_started }
+
+  worker:
+    <<: *app
+    command: python manage.py run_worker --interval 10
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      bank: { condition: service_started }
+
+volumes:
+  db:
+  bank:
