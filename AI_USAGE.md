@@ -5,6 +5,7 @@
 | Araç | İş |
 |---|---|
 | Claude (Opus 5.6, claude.ai) | Veri analizi, tasarım seçenekleri, kodun, testlerin ve bu dokümanların yazılması |
+| Ayrı bir Claude ajanı (Opus 5.6) | Tarafsız PR incelemesi. Kodu yazan sohbeti görmedi, sadece case dokümanını, kodu ve veriyi aldı |
 
 Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 
@@ -17,6 +18,9 @@ Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 3. **Tenant kimliği:** "İzolasyon endpoint'te tenant id ile sağlandığı takdirde başka bankaların verilerini göremezler, zaten tenant id bir parametre olmaz."
    Sonuç: banka kimliği token'dan gelir. Case'deki `tenant_id` parametresi sadece karşılaştırılır.
 
+4. **Tarafsız inceleme:** "Bir tarafsız agent başlat ve PR review yaptırt."
+   Sonuç: birleştirmeden önce 7 önemli hata bulundu ve düzeltildi.
+
 ## AI'ın yanlış, eksik veya riskli önerileri
 
 | Sorun | Nasıl fark edildi | Çözüm |
@@ -26,6 +30,22 @@ Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 | Yanlış şifre 401 yerine 403 dönüyordu | Otomatik test | `TokenView` düzeltildi |
 | AI, taksit süresini takvim ayı sayarak hesapladı ve kredilerin %3'ünde kredi dosyasını haklı gösterdi. `LOAN_004692` planında Temmuz ayında iki taksit var, yöntem yanlıştı | Berkay ham satırları istedi, örnek satırlarda görüldü | Gün farkıyla yeniden hesaplandı: oran %1,3 |
 | LLM filtresi iki kelimelik bir müşteri adını kategori sanabiliyordu. Kayık bir satırda ad dış servise giderdi | Claude, kendi kodunu ikinci kez incelerken | Dosyada başka hata varsa model çağrılmaz, testi eklendi |
+
+### Tarafsız incelemenin bulduğu hatalar
+
+İlk sürümde bütün testler geçiyordu ve CI yeşildi. Buna rağmen ikinci ajan, sistemi çalıştırıp bozmayı deneyerek şunları buldu:
+
+| AI'ın hatası | Düzeltme |
+|---|---|
+| Yarıda kesilen yükleme tam dosya sayılıyordu. 2.000 ödemenin 997'si "başarılı" yüklendi | Gelen bayt sayısı `Content-Length` ile karşılaştırılır |
+| Ödeme planı olmayan kredi sadece uyarıydı. Yarım ödeme dosyası yüklenebiliyordu | `NO_PAYMENT_PLAN`, `PLAN_HAS_GAPS`, `PLAN_ENDS_EARLY` artık hata |
+| Ticari dosya bireysel olarak yüklenebiliyordu | Sütun adları kontrol edilir |
+| Tek bir yüksek oran, bütün sütunu 100'e böldürüyordu | Karışık sütun hatadır, birim ayardan verilir |
+| 13 doğrulama kuralı kapatılınca bile testler geçiyordu | Her kurala test yazıldı |
+| Bir bankanın bozuk cevabı diğer bankaların kontrolünü durduruyordu | Hata banka bazında yakalanır |
+| Bankadaki satır güncelleme, başlığında boşluk olan dosyada veriyi siliyordu | Başlık her yerde aynı şekilde okunur |
+
+**Ders:** Testlerin geçmesi, testlerin iyi olduğunu göstermez. Bu yüzden düzeltmeden sonra kod bilerek bozuldu: 35 Rust kuralı ve Python tarafında 22 kontrol teker teker kapatıldı. Testler hepsini yakaladı.
 
 ## AI ile birlikte verilen veri kararı
 
@@ -47,6 +67,7 @@ Sayılar ve sınırlar: [Architecture.md](Architecture.md), "Taksit sayılarınd
 - **Testler:** Case'deki 4 senaryo ve izolasyon testleri gerçek PostgreSQL ile çalışır.
 - **İstatistik:** Rust'ın hesapladığı min, max, ortalama ve standart sapma PostgreSQL sonucuyla karşılaştırılır.
 - **Büyük dosya:** 209 MB ile süre ve bellek ölçüldü.
+- **Kodu bilerek bozma:** Kurallar teker teker kapatıldı, testlerin bunu yakaladığı görüldü.
 - **Tarayıcı:** Yükleme, hatalı dosya ve eski verinin korunması arayüzden denendi.
 
 ## Berkay'ın doldurması gereken kısım

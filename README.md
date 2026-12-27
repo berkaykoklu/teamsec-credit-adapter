@@ -57,7 +57,7 @@ python manage.py run_worker
 ## Testler
 
 ```sh
-cargo test --manifest-path adapter/rust_core/Cargo.toml   # normalizasyon ve kurallar
+cargo test --manifest-path adapter/rust_core/Cargo.toml   # normalizasyon, her kural için test
 pytest                                                    # API, izolasyon, sync, LLM
 ```
 
@@ -116,7 +116,7 @@ curl localhost:8000/api/sync/<id> -H "$AUTH"     # durum ve doğrulama hataları
 | `POST /api/auth/token` | Token verir |
 | `PUT, PATCH /api/upload?loan_type=&dataset=` | CSV'yi bankaya yükler ya da günceller |
 | `POST /api/sync` | Sync'i sıraya koyar. `"force": true` aynı sürümü tekrar yükler |
-| `GET /api/sync`, `GET /api/sync/<id>` | Son sync'ler, tek sync ve hataları |
+| `GET /api/sync?loan_type=`, `GET /api/sync/<id>` | Son sync'ler, tek sync ve hataları |
 | `GET /api/data?tenant_id=&loan_type=` | Veri. `dataset`, `limit` (en çok 1000), `after`, `loan_account_number` |
 | `GET /api/profiling?tenant_id=&loan_type=` | İstatistikler |
 | `GET /api/summary?loan_type=` | Grafik verisi |
@@ -124,13 +124,25 @@ curl localhost:8000/api/sync/<id> -H "$AUTH"     # durum ve doğrulama hataları
 
 Sonraki sayfa için cevaptaki `next_after` değerini `after` olarak gönder. Tutarlar JSON'da metindir, böylece kuruş kaybı olmaz. Her kayıttaki `bank_row`, bankanın gönderdiği satırdır.
 
+## Oran birimi ayarı
+
+Bir bankanın oranlarında birim yazmıyorsa ve sütunda 1'in altında ve üstünde değerler karışıksa yükleme reddedilir. Bankanın birimini `.env` dosyasına yaz:
+
+```sh
+BANK_RATE_UNITS=BANK001=percent,BANK002=fraction
+```
+
 ## LLM ile kategori eşleme (bonus)
 
 `ANTHROPIC_API_KEY` boşsa kapalıdır. Kural tablosunda olmayan durum değerleri ("KPL", "Kapandı") için çalışır.
 
 - **Neden sadece kategori değeri gönderiliyor?** Kredi ve müşteri verisi banka sırrıdır ve eşleme için gerekmez. İstekte sadece bu kelime vardır.
-- Gönderilmeden önce değer kontrol edilir: en çok üç kısa kelime. Cümle ve uzun numara gönderilmez.
-- Dosyada başka hata da varsa model hiç çağrılmaz. Kayık bir satırda müşteri adı durum sütununa düşebilir.
+- Müşteri adı yanlışlıkla durum sütununa düşebilir. Bu yüzden değer ancak şu üç şartla gönderilir:
+  - Tek ve kısa bir kelimedir. Ad soyad, cümle ve müşteri numarası gönderilmez.
+  - Dosyada en az 3 satırda geçer. Kategori tekrar eder, kişisel bilgi genelde etmez.
+  - Dosyada başka hata yoktur.
+- Kalan risk: en az 3 satırda geçen tek kelimelik bir ad bu filtreden geçer.
+- LLM'e ulaşılamazsa yükleme reddedilir, worker aynı dosyayı 5 dakika sonra tekrar dener.
 - Cevap `ACTIVE`, `CLOSED`, `DEFAULTED` listesinde değilse kabul edilmez. Değer `UNKNOWN` olur ve yükleme reddedilir.
 - Her değer modele bir kez sorulur. Cevap, zamanıyla birlikte kaydedilir ve arayüzde görünür.
 
@@ -144,6 +156,6 @@ python scripts/multiply_csv.py retail_credit.csv retail_payment_plan.csv /tmp/bi
 
 | | |
 |---|---|
-| Sync süresi (indirme + doğrulama + yükleme) | 55 sn |
-| Worker'ın en yüksek belleği | 164 MB |
+| Sync süresi (indirme + doğrulama + yükleme) | 55-62 sn |
+| Worker'ın en yüksek belleği | 171 MB |
 | Banka servisinin en yüksek belleği | 55 MB |
