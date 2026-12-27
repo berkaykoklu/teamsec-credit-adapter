@@ -60,6 +60,7 @@ summary { cursor: pointer; color: var(--muted); }
 
 .row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 .row label { display: grid; gap: 4px; }
+td .row { flex-wrap: nowrap; }
 .status { font-weight: 600; white-space: nowrap; }
 .status.good { color: var(--good); } .status.bad { color: var(--bad); } .status.warn { color: var(--warn); }
 .legend { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 14px; }

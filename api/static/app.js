@@ -24,10 +24,11 @@ const LABELS = {
   // others
   ERROR: "Hata", WARNING: "Uyarı", CORRECTED: "Düzeltildi", credits: "Krediler", payments: "Ödeme planı",
   QUEUED: "Sırada", RUNNING: "Çalışıyor", SUCCEEDED: "Yüklendi", REJECTED: "Reddedildi", FAILED: "Teknik hata",
-  SKIPPED: "Yeni veri yok", ACCEPTED: "Kabul edildi", BLOCKED: "Gönderilmedi", manual: "Elle", poll: "Otomatik",
+  SKIPPED: "Yeni veri yok", ACCEPTED: "Kabul edildi", BLOCKED: "Gönderilmedi", PENDING: "Onay bekliyor",
+  NAME_NOT_CLEAR: "İsimler aynı anlama gelmiyor olabilir", TARGET_NOT_UNIQUE: "Aynı alan iki sütuna önerildi", manual: "Elle", poll: "Otomatik",
 };
 const TONE = {
-  SUCCEEDED: "good", ACCEPTED: "good", CORRECTED: "good", REJECTED: "bad", FAILED: "bad", ERROR: "bad", WARNING: "warn", BLOCKED: "warn",
+  SUCCEEDED: "good", ACCEPTED: "good", CORRECTED: "good", REJECTED: "bad", FAILED: "bad", ERROR: "bad", WARNING: "warn", BLOCKED: "warn", PENDING: "warn",
 };
 const label = (v) => LABELS[v] ?? v;
 const int = new Intl.NumberFormat("tr-TR");
@@ -106,12 +107,12 @@ function barConfig(labels, datasets, { horizontal = false, stacked = false } = {
 // ---------- validation examples ----------
 
 /** A part of the bank file. The line numbers are those of the CSV. */
-function sheet(dataset, note, columns, rows) {
+function sheet(dataset, note, columns, rows, names = {}) {
   return el("figure.sheet",
     el("figcaption", el("strong", `${label(dataset)} dosyası`), note ? ` · ${note}` : null),
     el(rows.length > 8 ? "div.scroll.short" : "div.scroll", { tabIndex: 0, role: "region", "aria-label": `${label(dataset)} dosyasından satırlar` }, el("table",
       el("thead", el("tr", el("th.line", { scope: "col" }, "Satır"),
-        columns.map((c) => el("th", { scope: "col" }, columnName(c.name), el("code", c.name))))),
+        columns.map((c) => el("th", { scope: "col" }, columnName(c.name), el("code", names[c.name] ?? c.name))))),
       el("tbody", rows.map((r) => (r.gap
         ? el("tr", el("td.line", "?"), el("td.bad", { colSpan: columns.length }, r.gap))
         : el("tr", el("th.line", { scope: "row" }, int.format(r.line)), columns.map((c) => {
@@ -121,7 +122,7 @@ function sheet(dataset, note, columns, rows) {
         }))))))));
 }
 
-function example(ex) {
+function example(ex, renamed = {}) {
   const rule = RULES[ex.rule] ?? {};
   const rowsOf = (test) => ex.rows.filter((r) => r.values && test(r));
   const isPlan = (r) => r.dataset === "payments" && (ex.dataset === "credits" || rule.planColumn);
@@ -134,7 +135,7 @@ function example(ex) {
     const bad = rule.onlyBad?.(ex) ?? rule.bad ?? [ex.field];
     const keys = ex.dataset === "payments" ? ["loan_account_number", "installment_number"] : ["loan_account_number"];
     const names = [...new Set([...keys, ...(rule.bad ?? []), ...bad, ...(rule.compare ?? [])])].filter((n) => n && (n !== "_extra" || own.some((r) => n in r.values)));
-    parts.push(sheet(ex.dataset, ex.key, names.map((name) => ({ name, mark: () => (bad.includes(name) ? "bad" : rule.compare?.includes(name) ? "compare" : null) })), own));
+    parts.push(sheet(ex.dataset, ex.key, names.map((name) => ({ name, mark: () => (bad.includes(name) ? "bad" : rule.compare?.includes(name) ? "compare" : null) })), own, renamed[ex.dataset]));
   }
   if (plan.length) {
     const marked = new Set(rule.mark?.(plan, ex));
@@ -148,7 +149,7 @@ function example(ex) {
     }
     const names = ["installment_number", "scheduled_payment_date", "actual_payment_date", "installment_status"];
     parts.push(sheet("payments", `${ex.key}, ${int.format(plan.length)} taksit satırı${plan.every((r) => /^[KA]$/.test(r.values.installment_status)) ? ". K: ödenmiş, A: açık" : ""}`,
-      names.map((name) => ({ name, mark: (r) => (name === rule.planColumn && marked.has(r) ? "compare" : null) })), rows));
+      names.map((name) => ({ name, mark: (r) => (name === rule.planColumn && marked.has(r) ? "compare" : null) })), rows, renamed.payments));
   }
   for (const r of ex.rows.filter((r) => r.text)) parts.push(el("figure.sheet", el("figcaption", `${label(r.dataset)} dosyası, satır ${int.format(r.line)}`), el("pre", r.text)));
 
@@ -157,19 +158,19 @@ function example(ex) {
     const order = Object.keys(COLUMN_NAMES);
     const place = (n) => (order.indexOf(n) + 1 || order.length + 1);
     parts.push(el("details", el("summary", `${int.format(full.line)}. satırın tamamını göster`),
-      table([["Alan", ([n]) => columnName(n)], ["Dosyadaki sütun", ([n]) => n], ["Bankanın gönderdiği", ([, v]) => orEmpty(v), "wrap"]],
+      table([["Alan", ([n]) => columnName(n)], ["Dosyadaki sütun", ([n]) => renamed[full.dataset]?.[n] ?? n], ["Bankanın gönderdiği", ([, v]) => orEmpty(v), "wrap"]],
         Object.entries(full.values).sort(([a], [b]) => place(a) - place(b)))));
   }
   return parts;
 }
 
-function ruleCard(group, examples) {
+function ruleCard(group, examples, renamed) {
   const rule = RULES[group.rule] ?? {};
   const body = el("div.example", { "aria-live": "polite" });
   const position = el("span.muted");
   let at = 0;
   const draw = () => {
-    body.replaceChildren(...example(examples[at]));
+    body.replaceChildren(...example(examples[at], renamed));
     position.textContent = `Örnek ${at + 1} / ${examples.length}`;
   };
   const step = (d) => () => { at = (at + d + examples.length) % examples.length; draw(); };
@@ -293,7 +294,7 @@ const views = {
         el("li", status("WARNING"), " Yükleme durmaz. Değer şüpheli, kontrol et."),
         el("li", el("span.key.bad"), " Sorunlu hücre ", el("span.key.compare"), " Karşılaştırılan hücre")) : el("p", "Hiç sorun bulunmadı."));
     const same = (a) => (b) => ["severity", "rule", "dataset", "field"].every((k) => a[k] === b[k]);
-    const cards = run.summary.map((g) => ruleCard(g, run.examples.filter(same(g))));
+    const cards = run.summary.map((g) => ruleCard(g, run.examples.filter(same(g)), run.column_names));
     const formats = Object.entries(run.formats).map(([k, n]) => { const [field, format] = k.split("|"); return { field, format, n }; });
     return [
       head,
@@ -327,8 +328,8 @@ const views = {
         el("div.row",
           el("button", { disabled: trail.length < 2, onclick: () => go(dataset, trail.slice(0, -1), loan) }, "Önceki"),
           el("button", { disabled: !d.next_after, onclick: () => go(dataset, [...trail, d.next_after], loan) }, "Sonraki"))),
-      loan && dataset === "credits" && d.items.length ? panel("Bankanın değeri ve bizim değerimiz", "Bankanın gönderdiği satır değiştirilmeden saklanır. fixed_ ile başlayan alanları biz hesaplarız.",
-        table([["Alan", (n) => n], ["Bankanın gönderdiği", (n) => (n.startsWith("fixed_") ? "" : d.items[0].bank_row[n] || "(boş)")], ["Veri ambarında", (n) => show(n, d.items[0][n])]], names)) : null];
+      loan && dataset === "credits" && d.items.length ? panel("Bankanın değeri ve bizim değerimiz", "Bankanın gönderdiği değerler değiştirilmeden saklanır. fixed_ ile başlayan alanları biz hesaplarız.",
+        table([["Alan", (n) => n], ["Dosyadaki sütun", (n) => (n.startsWith("fixed_") ? "" : d.column_names[n] ?? n)], ["Bankanın gönderdiği", (n) => (n.startsWith("fixed_") ? "" : d.items[0].bank_row[n] || "(boş)")], ["Veri ambarında", (n) => show(n, d.items[0][n])]], names)) : null];
   },
 
   async profile() {
@@ -351,8 +352,33 @@ const views = {
   },
 
   async mappings() {
-    const { items } = await api("category-mappings");
-    return [panel("AI ile yapılan eşlemeler", "Kurallarda olmayan durum değerleri. AI'a sadece bu değer gönderilir, kredi ya da müşteri verisi gönderilmez.",
+    const [{ items }, { items: columns, targets }] = await Promise.all([api("category-mappings"), api("column-mappings")]);
+    const message = el("p.error", { role: "alert" });
+    const decide = (m, body) => async () => {
+      try {
+        await api(`column-mappings/${m.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body()) });
+        open("mappings");
+      } catch (err) { message.textContent = err.message; }
+    };
+    const button = (m, text, body) => el("button", { onclick: decide(m, body), "aria-label": `${m.source}: ${text}` }, text);
+    const field = (n) => `${columnName(n)} (${n})`;
+    // An accepted column can be refused, and every other column can get a different field.
+    for (const m of columns) {
+      m.pick = m.status === "ACCEPTED" ? null : el("select", { "aria-label": `${m.source} için alan` },
+        el("option", { value: "" }, "Alan seç"), targets[m.loan_type][m.dataset].map((n) => el("option", { value: n, selected: n === m.target }, field(n))));
+    }
+    const order = (m) => (m.status === "PENDING" ? 0 : m.target ? 2 : 1);
+    return [panel("Sütun adı eşlemeleri", "AI sadece sütun adlarını görür ve öneri yapar. İsim ve değer kontrolünden geçmeyen öneri senin onayını bekler. Öneri yanlışsa doğru alanı seç ve onayla. Son karardan sonra sync kendiliğinden başlar.",
+      message,
+      columns.length ? table([["Bankanın sütunu", (m) => m.source], ["Alan", (m) => m.pick ?? field(m.target)],
+        ["Sonuç", (m) => (m.target ? status(m.status) : "Eşleşme yok")],
+        ["Karar", (m) => el("div.row", m.pick ? button(m, "Onayla", () => ({ accept: true, target: m.pick.value })) : null,
+          m.status === "REJECTED" ? null : button(m, "Reddet", () => ({ accept: false })))],
+        ["Örnek değerler", (m) => m.samples.join(" · "), "wrap"], ["Neden", (m) => m.reasons.map(label).join(", "), "wrap"],
+        ["Karar veren", (m) => m.decided_by || (m.status === "PENDING" ? "" : "Otomatik")],
+        ["Dosya", (m) => `${m.loan_type === "RETAIL" ? "Bireysel" : "Ticari"}, ${label(m.dataset)}`],
+      ], [...columns].sort((a, b) => order(a) - order(b))) : el("p", "Henüz eşleme yok.")),
+    panel("AI ile yapılan eşlemeler", "Kurallarda olmayan durum değerleri. AI'a sadece bu değer gönderilir, kredi ya da müşteri verisi gönderilmez.",
       items.length ? table([["Gelen değer", (r) => r.source_value], ["Atanan kod", (r) => r.code || "UNKNOWN"], ["Sonuç", (r) => status(r.status)],
         ["Model", (r) => r.model], ["Zaman", (r) => time(r.created_at)]], items) : el("p", "Henüz eşleme yok."))];
   },

@@ -10,7 +10,7 @@ from django.conf import settings
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
-from adapter import llm, warehouse
+from adapter import columns, llm, warehouse
 from adapter.bank_client import BankClient, BankError
 from adapter.models import DatasetProfile, SyncIssue, SyncRun
 from adapter.tenancy import tenant_scope
@@ -101,13 +101,13 @@ def _sync(run: SyncRun, bank: BankClient, tmp: Path, classifier) -> None:
     if after is None or after.version != source.version:
         raise BankError("the bank data changed during the download, sync again")
 
-    def process() -> dict:
+    def process(files: dict[str, Path]) -> dict:
         mapping = llm.known_mapping(run.tenant_id)
         cap = settings.ISSUE_SAMPLE_CAP
         return json.loads(
             credit_core.process(
                 run.loan_type,
-                *(raw[d] for d in DATASETS),
+                *(files[d] for d in DATASETS),
                 *(clean[d] for d in DATASETS),
                 mapping,
                 cap,
@@ -115,13 +115,18 @@ def _sync(run: SyncRun, bank: BankClient, tmp: Path, classifier) -> None:
             )
         )
 
-    report = process()
+    waiting = 0
+    try:
+        waiting = columns.standardize(run, raw, process, classifier)
+    except llm.ModelNotAvailable:
+        run.retryable = True  # the worker tries this version again later
+    report = process(raw)
     if llm.is_safe_to_ask(report):
         try:
             if llm.resolve(run.tenant_id, report["unknown_categories"], classifier):
-                report = process()
+                report = process(raw)
         except llm.ModelNotAvailable:
-            run.retryable = True  # the worker tries this version again later
+            run.retryable = True
 
     received = {"credits": report["credit_rows"], "payments": report["payment_rows"]}
     if received != source.rows:
@@ -152,7 +157,10 @@ def _sync(run: SyncRun, bank: BankClient, tmp: Path, classifier) -> None:
             for i in report["samples"]
         )
     if report["error_count"]:
-        return _finish(run, Status.REJECTED, f"{report['error_count']} validation errors, the old data stays")
+        message = f"{report['error_count']} validation errors, the old data stays"
+        if waiting:
+            message += f". {waiting} column names wait for your approval"
+        return _finish(run, Status.REJECTED, message)
     warehouse.replace(run, clean, report)
 
 

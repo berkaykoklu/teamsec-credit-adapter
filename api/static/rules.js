@@ -92,7 +92,7 @@ const RULES = {
     fix: "Bütün sütunu aynı birimle gönder ya da bankanın birimini BANK_RATE_UNITS ayarına yaz.", say: (v, ex) => `${columnName(ex.field)} sütunundan örnek satırlar: birimler farklı görünüyor.` },
   RATE_UNIT_ASSUMED: { what: "Oranların birimi yazmıyor ve hepsi 0 ile 1 arasında. Ondalık kabul ettik: 0,85 = %85.", fix: "Banka yüzde gönderiyorsa BANK_RATE_UNITS ayarına “percent” yaz.",
     say: (v, ex) => `İlk örnek “${orEmpty(v[ex.field])}” olarak geldi.` },
-  MISSING_COLUMN: { what: "Beklenen bir sütun dosyada yok. Yanlış kredi tipinin dosyası yüklenmiş olabilir.", fix: "Üstteki Bireysel / Ticari seçimini ve dosyayı kontrol et.",
+  MISSING_COLUMN: { what: "Beklenen bir sütun dosyada yok. Yanlış kredi tipinin dosyası yüklenmiş olabilir.", fix: "Üstteki Bireysel / Ticari seçimini kontrol et. Sütunun adı farklıysa “AI eşlemeleri” sekmesinde onay bekleyen öneriye bak.",
     say: (v, ex) => `Dosyada ${ex.field} adlı sütun yok.` },
   UNKNOWN_COLUMN: { what: "Dosyada tanımadığımız bir sütun var. Bu sütunu kullanmadık.", fix: "Sütun adı yanlış yazılmışsa düzelt. Fazladan bir sütunsa bir şey yapma.",
     onlyBad: (ex) => [ex.raw], bad: [], say: (v, ex) => `Kullanılmayan sütun: ${ex.raw}.` },

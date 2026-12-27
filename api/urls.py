@@ -11,4 +11,6 @@ urlpatterns = [
     path("profiling", views.ProfilingView.as_view()),
     path("summary", views.SummaryView.as_view()),
     path("category-mappings", views.MappingView.as_view()),
+    path("column-mappings", views.ColumnMappingView.as_view()),
+    path("column-mappings/<int:mapping_id>", views.ColumnMappingView.as_view()),
 ]

@@ -116,13 +116,15 @@ curl localhost:8000/api/sync/<id> -H "$AUTH"     # durum ve doğrulama hataları
 | `POST /api/auth/token` | Token verir |
 | `PUT, PATCH /api/upload?loan_type=&dataset=` | CSV'yi bankaya yükler ya da günceller |
 | `POST /api/sync` | Sync'i sıraya koyar. `"force": true` aynı sürümü tekrar yükler |
-| `GET /api/sync?loan_type=`, `GET /api/sync/<id>` | Son sync'ler, tek sync ve hataları |
+| `GET /api/sync?loan_type=`, `GET /api/sync/<id>` | Son sync'ler, tek sync, hataları ve dosyadan örnek satırlar |
 | `GET /api/data?tenant_id=&loan_type=` | Veri. `dataset`, `limit` (en çok 1000), `after`, `loan_account_number` |
 | `GET /api/profiling?tenant_id=&loan_type=` | İstatistikler |
 | `GET /api/summary?loan_type=` | Grafik verisi |
 | `GET /api/category-mappings` | LLM eşleme kaydı |
+| `GET /api/column-mappings` | Sütun adı önerileri ve kararlar |
+| `POST /api/column-mappings/<id>` | Öneriyi onayla, düzelt ya da reddet: `{"accept": true, "target": "..."}` |
 
-Sonraki sayfa için cevaptaki `next_after` değerini `after` olarak gönder. Tutarlar JSON'da metindir, böylece kuruş kaybı olmaz. Her kayıttaki `bank_row`, bankanın gönderdiği satırdır.
+Sonraki sayfa için cevaptaki `next_after` değerini `after` olarak gönder. Tutarlar JSON'da metindir, böylece kuruş kaybı olmaz. Her kayıttaki `bank_row`, bankanın gönderdiği değerlerdir. Dosyada adı farklı olan sütunlar `column_names` alanındadır.
 
 ## Oran birimi ayarı
 
@@ -145,6 +147,15 @@ BANK_RATE_UNITS=BANK001=percent,BANK002=fraction
 - LLM'e ulaşılamazsa yükleme reddedilir, worker aynı dosyayı 5 dakika sonra tekrar dener.
 - Cevap `ACTIVE`, `CLOSED`, `DEFAULTED` listesinde değilse kabul edilmez. Değer `UNKNOWN` olur ve yükleme reddedilir.
 - Her değer modele bir kez sorulur. Cevap, zamanıyla birlikte kaydedilir ve arayüzde görünür.
+
+## LLM ile sütun adı eşleme
+
+Dosyada tanınmayan ve eksik sütun varsa çalışır. LLM sadece sütun adlarını görür ve öneri yapar. Kararı `adapter/columns.py` verir:
+
+1. **İsim:** iki ad aynı anlama gelir ve bu anlam tek bir alana uyar. `kalan_taksit` → `paid_installment_count` burada durur.
+2. **Değer:** Rust motoru sütunu yeni adıyla okur. Tip ya da değer hatası olmamalıdır.
+
+İki kontrolden de geçen öneri kabul edilir. Diğerleri "AI eşlemeleri" sekmesinde kullanıcıyı bekler. Karar banka ve dosya yapısına göre saklanır, aynı yapı için LLM tekrar çağrılmaz. `loan_account_number` ve `installment_number` adları değişemez, çünkü banka servisi bu sütunlar olmadan dosyayı kabul etmez.
 
 ## 200 MB testi
 

@@ -19,7 +19,10 @@ class LoadError(Exception):
 
 
 def columns(loan_type: str, dataset: str) -> list[str]:
-    """`bank_row` is the row as the bank sent it. The other columns are normalised."""
+    """`bank_row` has the values as the bank sent them. The other columns are normalised.
+
+    Its keys are our names. `SyncRun.column_names` has the name in the file if it was different.
+    """
     return [*credit_core.columns("PAYMENT" if dataset == "payments" else loan_type), "bank_row"]
 
 
