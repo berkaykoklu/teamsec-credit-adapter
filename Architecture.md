@@ -1,0 +1,95 @@
+# Mimari
+
+```mermaid
+flowchart LR
+  UI[Web arayüzü] -->|JWT| API[Django API]
+  API -->|CSV, parça parça| BANK[Banka servisi]
+  API -->|sync isteği| Q[(sync_run)]
+  W[Worker] -->|sırayı okur| Q
+  W -->|sürüm kontrolü, NDJSON indirme| BANK
+  W --> R[Rust çekirdeği]
+  R -->|temiz dosya + rapor| W
+  W -->|tek transaction| DW[(warehouse)]
+  API -->|RLS ile okuma| DW
+```
+
+| Klasör | İş |
+|---|---|
+| `external_bank/` | Simüle edilen banka. Veriyi temizlemez, CSV'deki metni aynen verir |
+| `adapter/rust_core/` | `normalize.rs` tek değer, `engine.rs` dosya kuralları, `profile.rs` istatistik |
+| `adapter/sync.py` | Kuyruk ve sync adımları |
+| `adapter/warehouse.py` | Atomik değiştirme ve okuma |
+| `adapter/tenancy.py` | Banka verisine giden tek kapı |
+| `adapter/llm.py` | Opsiyonel LLM eşleme |
+| `api/` | REST API, JWT, arayüz |
+
+## Sync adımları
+
+1. Bankadan sürümü al. Sürüm, iki dosyanın içerik özetidir. Aynıysa bitir.
+2. Kredi ve ödeme dosyalarını diske indir (gzip NDJSON).
+3. Sürümü tekrar sor. Değiştiyse dur, çünkü iki dosya farklı sürümden olabilir.
+4. Rust dosyaları okur, düzeltir, doğrular ve temiz dosya üretir.
+5. Satır sayısını bankanın verdiği sayıyla karşılaştır.
+6. Hata varsa **reddet**. Veri ambarına hiç dokunulmaz.
+7. Hata yoksa tek transaction'da eskiyi sil, yeniyi yaz, profili güncelle.
+
+Worker her 10 saniyede bir bankalara sürüm sorar. Banka iki dosyayı art arda gönderir. Bu yüzden worker, sürüm iki kontrolde aynı kalınca başlar.
+
+## Kararlar
+
+### Tek kritik hata bütün yüklemeyi reddeder
+ABS analizinde portföy toplamı önemlidir. Hatalı satırı atlarsak toplam sessizce eksik kalır. Eski ve doğru veri, yeni ve eksik veriden iyidir. Şüpheli ama kesin olmayan durumlar **uyarı** olur ve yüklemeyi durdurmaz.
+
+### Atomik değiştirme
+`DELETE` ve `INSERT` aynı transaction içindedir. Okuyan kullanıcı commit'e kadar eski veriyi görür. PostgreSQL, RLS açık tabloda `COPY FROM` komutuna izin vermez. Bu yüzden veri önce geçici tabloya `COPY` ile, sonra `INSERT ... SELECT` ile RLS kuralından geçerek yazılır.
+
+`TRUNCATE` daha hızlıdır ama okuyanları bekletir. O yüzden kullanmadık.
+
+### Row-Level Security
+- Uygulama `teamsec_app` rolüyle bağlanır. Bu rol tablo sahibi değildir ve RLS'i kapatamaz.
+- Banka kimliği `set_config(..., true)` ile sadece o transaction için geçerlidir. Bağlantı havuzunda bir sonraki isteğe taşınmaz.
+- Kimlik yoksa hiçbir satır görünmez.
+- RLS kuralı ana tablodadır. Partition'a doğrudan erişim yetkisi yoktur.
+- Tablo sahibinin şifresi sadece kurulum adımında kullanılır.
+
+### Rust üç geçiş yapar
+1. **Krediler:** kredi numaraları ve oran sütunlarının birimi
+2. **Ödemeler:** kredisi var mı, tekrar var mı, plan toplamları
+3. **Krediler:** alan kuralları ve plana göre düzeltme
+
+Bellek, dosya boyutuna değil kredi ve taksit sayısına bağlıdır. Satırlar tek tek okunur, sadece kimlikler bellekte kalır.
+
+### Kuyruk PostgreSQL'dedir
+Celery ve Redis eklemedik. İş sayısı az, sıra tablosu yeterli. Aynı banka ve kredi tipi için tek sync çalışır (advisory lock). Worker ölürse kilit kendiliğinden açılır ve yarım kalan iş "teknik hata" olur.
+
+## Normalizasyon
+
+| Tip | Kabul edilen | Sonuç |
+|---|---|---|
+| Tarih | `20240115`, `15.01.2024`, `2024-01-15`, `15/01/2024` | `2024-01-15` |
+| Oran | `18.5%`, `%18,5`, `1850 bps`, `0.185`, `18.5` | `0.185` |
+| Tutar | `1234.56`, `1.234,56`, `1,234.56`, `12 500 TL` | ondalık sayı |
+| Durum | `K`, `Kapalı`, `Paid` | `CLOSED` |
+
+**Oran birimi sütun bazında belirlenir.** Tek tek bakarsak `0.85` hem %0,85 hem %85 olabilir. Birimi yazılmamış sayılar içinde 1'den büyük değer varsa bütün sütun yüzdedir.
+
+**Belirsiz tutar tahmin edilmez.** `1.234` hem 1234 hem 1,234 olabilir. Bu değer hatadır.
+
+## Örnek verideki bulgular
+
+- Tarihler iki formatta: kredilerde `20250901`, planda `2025-09-01`.
+- Vade tarihi, bütün kredilerde planın son taksitine eşit. Bu yüzden plan güvenilir kaynak kabul edildi.
+- 26.043 kredide taksit sayıları planla uyuşmuyor. Plan eksiksizse (1'den n'e kadar, hatasız) sayılar plandan düzeltilir.
+- 3.002 kredide kalan borç ilk tutardan büyük. Doğru değer bilinmediği için sadece uyarı verilir. Neden büyük olasılıkla maskeleme.
+- Ticari faiz en çok 8,03, bireysel faiz 44 ile 100 arasında. Ticari faiz aylık olabilir. Bankaya sorulmalı, veri değiştirilmedi.
+- `customer_type` için `T` ve `V` kodlarının anlamı belgede yok. Kodlar olduğu gibi saklanır.
+
+## Sınırlar
+
+- Taksit sayısı düzeltilince bankanın ilk değeri ambarda kalmaz. Raporda ilk 100 örnek ve toplam sayı vardır, dosyanın kendisi bankadadır.
+- Sorun listesi her kural için en çok 100 örnek saklar. Toplam sayılar tamdır.
+- Veri ambarı sadece son durumu tutar, çünkü istenen budur. Geçmiş analizi için sürüm tablosu gerekir.
+- İndirilen dosya geçici olarak diske yazılır. Disk alanı gerekir.
+- Banka servisi tek süreç çalışır. Bu bir simülasyondur.
+- Canlı kullanım için önüne HTTPS gerekir. Token tarayıcıda `sessionStorage` içindedir, sayfada sadece kendi script'lerimiz çalışır (CSP).
+- LLM bağlantısı sahte servisle test edildi. Gerçek API anahtarıyla henüz denenmedi.
