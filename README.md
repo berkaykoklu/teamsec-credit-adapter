@@ -150,7 +150,7 @@ BANK_RATE_UNITS=BANK001=percent,BANK002=fraction
 
 ## LLM ile sütun adı eşleme
 
-Dosyada tanınmayan ve eksik sütun varsa çalışır. LLM sadece sütun adlarını görür ve öneri yapar. Kararı `adapter/columns.py` verir:
+Dosyada tanınmayan ve eksik sütun varsa çalışır. LLM sadece sütun adlarını görür ve öneri yapar. Sütun adı kredi ya da müşteri verisi değildir. Uzun ya da dört haneli sayı içeren adlar gönderilmez, çünkü başlıksız bir dosyada ilk satır müşteri verisi olabilir. Kararı `adapter/columns.py` verir:
 
 1. **İsim:** iki ad aynı anlama gelir ve bu anlam tek bir alana uyar. `kalan_taksit` → `paid_installment_count` burada durur.
 2. **Değer:** Rust motoru sütunu yeni adıyla okur. Tip ya da değer hatası olmamalıdır.
