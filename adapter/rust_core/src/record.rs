@@ -59,6 +59,16 @@ impl Columns {
         Self { index: bank_columns.map(|(i, f)| (f.name, i)).collect(), width: schema.len() }
     }
 
+    /// Compares the columns of one row with the schema: (missing, unknown).
+    pub fn compare(&self, line: &[u8]) -> (Vec<&'static str>, Vec<String>) {
+        let Ok(row) = serde_json::from_slice::<FxHashMap<String, IgnoredAny>>(line) else { return Default::default() };
+        let mut missing: Vec<_> = self.index.keys().filter(|k| !row.contains_key(**k)).copied().collect();
+        let mut unknown: Vec<_> = row.into_keys().filter(|k| !self.index.contains_key(k.as_str())).collect();
+        missing.sort_unstable();
+        unknown.sort_unstable();
+        (missing, unknown)
+    }
+
     /// Returns the values in schema order. Empty text and null become None.
     pub fn parse<'a>(&self, line: &'a [u8]) -> Result<Vec<Option<Cow<'a, str>>>, serde_json::Error> {
         let mut de = serde_json::Deserializer::from_slice(line);

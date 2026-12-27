@@ -31,6 +31,9 @@ def request_sync(tenant_id: str, loan_type: str, trigger: str = "manual", force:
         except IntegrityError:
             waiting = SyncRun.objects.filter(loan_type=loan_type, status=Status.QUEUED).first()
             if waiting:
+                if force and not waiting.force:
+                    waiting.force = True
+                    waiting.save(update_fields=["force"])
                 return waiting, False
             raise
 
@@ -102,16 +105,28 @@ def _sync(run: SyncRun, bank: BankClient, tmp: Path, classifier) -> None:
         mapping = llm.known_mapping(run.tenant_id)
         cap = settings.ISSUE_SAMPLE_CAP
         return json.loads(
-            credit_core.process(run.loan_type, *(raw[d] for d in DATASETS), *(clean[d] for d in DATASETS), mapping, cap)
+            credit_core.process(
+                run.loan_type,
+                *(raw[d] for d in DATASETS),
+                *(clean[d] for d in DATASETS),
+                mapping,
+                cap,
+                settings.PLAIN_RATE_IS_PERCENT.get(run.tenant_id),
+            )
         )
 
     report = process()
-    if llm.is_safe_to_ask(report) and llm.resolve(run.tenant_id, list(report["unknown_categories"]), classifier):
-        report = process()
+    if llm.is_safe_to_ask(report):
+        try:
+            if llm.resolve(run.tenant_id, report["unknown_categories"], classifier):
+                report = process()
+        except llm.ModelNotAvailable:
+            run.retryable = True  # the worker tries this version again later
 
     received = {"credits": report["credit_rows"], "payments": report["payment_rows"]}
     if received != source.rows:
-        raise BankError(f"incomplete download: expected {source.rows}, received {received}")
+        detail = ", ".join(f"{d} {received[d]} of {source.rows[d]} rows" for d in DATASETS)
+        raise BankError(f"incomplete download: {detail}")
 
     for name in (
         "credit_rows",

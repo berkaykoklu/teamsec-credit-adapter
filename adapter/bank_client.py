@@ -40,9 +40,13 @@ class BankClient:
     def version(self, loan_type: str) -> Version | None:
         """Returns None if the bank does not have both files yet."""
         body = self._json(self._send("GET", f"{self._base}/{loan_type}"))
-        if not body.get("version"):
-            return None
-        return Version(body["version"], {k: v["rows"] for k, v in body["datasets"].items()})
+        try:
+            if body["version"] is None:
+                return None
+            rows = {name: int(body["datasets"][name]["rows"]) for name in ("credits", "payments")}
+            return Version(str(body["version"])[:64], rows)
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            raise BankError("the bank gave an unexpected version answer") from e
 
     def download(self, loan_type: str, dataset: str, target: Path) -> None:
         """Writes the compressed answer to the disk. Rust reads the gzip file directly."""

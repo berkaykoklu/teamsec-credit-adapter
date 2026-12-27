@@ -61,12 +61,20 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    # Number of trusted proxies. With 0, a client cannot hide behind a false X-Forwarded-For.
+    "NUM_PROXIES": int(env("NUM_PROXIES", "0")),
     "DEFAULT_THROTTLE_RATES": {"login": env("LOGIN_RATE", "10/min")},
 }
 
 BANK_URL = env("BANK_URL", "http://localhost:9000")
 # BANK001=key1,BANK002=key2
 BANK_API_KEYS = dict(p.split("=", 1) for p in env("BANK_API_KEYS", "").split(",") if p)
+# Unit of rates that have no unit in the text: BANK001=percent,BANK002=fraction.
+# A bank that is not in the list: the unit comes from the column, and a mixed column is an error.
+PLAIN_RATE_IS_PERCENT = {
+    bank: {"percent": True, "fraction": False}[unit]
+    for bank, unit in (p.split("=", 1) for p in env("BANK_RATE_UNITS", "").split(",") if p)
+}
 # Temporary files of a sync. They need free space on the disk, not memory.
 WORK_DIR = env("WORK_DIR", "") or None
 ISSUE_SAMPLE_CAP = int(env("ISSUE_SAMPLE_CAP", "100"))

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from wsgiref.simple_server import make_server
 
 for line in (Path(__file__).parent.parent / ".env.example").read_text().splitlines():
     if line and not line.startswith("#"):
@@ -19,6 +20,9 @@ with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     _port = s.getsockname()[1]
 os.environ |= {
+    # Fixed values, so that the tests do not depend on the .env file of the developer.
+    "BANK_API_KEYS": "BANK001=change-me-key-1,BANK002=change-me-key-2,BANK003=change-me-key-3",
+    "BANK_RATE_UNITS": "",
     "DB_NAME": os.environ.get("TEST_DB_NAME", "teamsec_test"),
     "BANK_DATA_DIR": _bank_dir.name,
     "BANK_URL": f"http://127.0.0.1:{_port}",
@@ -35,6 +39,7 @@ django.setup()
 import pytest  # noqa: E402
 import uvicorn  # noqa: E402
 from django.core.management import call_command  # noqa: E402
+from django.core.wsgi import get_wsgi_application  # noqa: E402
 from django.db import connection, connections  # noqa: E402
 from django.test import Client  # noqa: E402
 
@@ -76,6 +81,15 @@ def clean():
         )
     for path in sorted(Path(_bank_dir.name).rglob("*"), reverse=True):
         path.rmdir() if path.is_dir() else path.unlink()
+
+
+@pytest.fixture(scope="session")
+def live_server():
+    """The WSGI application behind a real socket, to test broken connections."""
+    server = make_server("127.0.0.1", 0, get_wsgi_application())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address
+    server.shutdown()
 
 
 class Api:

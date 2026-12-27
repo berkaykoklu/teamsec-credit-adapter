@@ -6,23 +6,37 @@ import jwt
 import psycopg
 import pytest
 from django.conf import settings
+from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.db import connection, transaction
 
 from adapter.models import SyncRun
 from adapter.tenancy import TenantScopeError, tenant_scope
+from api.views import TokenView
 
 TABLES = [
     "warehouse.credit",
     "warehouse.payment",
     "adapter_syncrun",
     "adapter_datasetprofile",
+    "adapter_syncissue",
+    "adapter_categorymapping",
 ]
+
+
+class Closed:
+    name = "fake"
+
+    def classify(self, value):
+        return "CLOSED"
 
 
 @pytest.fixture
 def two(banks):
     for b in banks[:2]:
-        assert b.load(5, prefix=b.bank)["status"] == "SUCCEEDED"
+        # A mapping and a correction, so that every tenant table has rows of both banks.
+        change = {"loan_status_code": "KPL", "total_installment_count": "9"}
+        assert b.load(5, prefix=b.bank, credit=change, classifier=Closed())["status"] == "SUCCEEDED"
     return banks[:2]
 
 
@@ -138,6 +152,37 @@ def test_bad_tokens_are_refused(api, claims, secret, alg):
 )
 def test_every_endpoint_needs_a_token(api, method, path):
     assert getattr(api.http, method)(f"/api/{path}").status_code == 401
+
+
+def test_disabled_user_loses_access_immediately(api):
+    users = User.objects.using("owner").filter(username="bank001")
+    users.update(is_active=False)
+    try:
+        assert api.get("sync").status_code == 401
+    finally:
+        users.update(is_active=True)
+    assert api.get("sync").status_code == 200
+
+
+def test_login_is_limited_also_with_a_false_proxy_header(api, monkeypatch):
+    monkeypatch.setattr(TokenView.throttle_classes[0], "THROTTLE_RATES", {"login": "3/min"})
+    cache.clear()
+    codes = [
+        api.http.post(
+            "/api/auth/token",
+            {"username": "x", "password": "x"},
+            "application/json",
+            headers={"X-Forwarded-For": f"10.0.0.{i}"},
+        ).status_code
+        for i in range(5)
+    ]
+    cache.clear()
+    assert codes == [401, 401, 401, 429, 429]
+
+
+def test_page_allows_only_our_own_scripts(api):
+    csp = api.http.get("/").headers["Content-Security-Policy"]
+    assert "default-src 'none'" in csp and "script-src 'self';" in csp and "unsafe" not in csp
 
 
 def test_wrong_password_and_unknown_user_give_the_same_answer(api):

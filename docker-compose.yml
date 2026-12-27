@@ -8,7 +8,10 @@ x-app: &app
     DB_APP_PASSWORD: ${DB_APP_PASSWORD:?}
     BANK_URL: http://bank:9000
     BANK_API_KEYS: ${BANK_API_KEYS:?}
+    BANK_RATE_UNITS: ${BANK_RATE_UNITS:-}
     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    LLM_MODEL: ${LLM_MODEL:-claude-haiku-5-5}
+    DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
 
 services:
   db:
@@ -57,6 +60,8 @@ services:
   worker:
     <<: *app
     command: python manage.py run_worker --interval 10
+    # A large file of one bank must not block the other banks.
+    deploy: { replicas: 2 }
     depends_on:
       setup: { condition: service_completed_successfully }
       bank: { condition: service_started }

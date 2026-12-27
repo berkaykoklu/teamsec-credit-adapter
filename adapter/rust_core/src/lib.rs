@@ -18,7 +18,7 @@ mod python {
 
     /// Reads two NDJSON files, writes two PostgreSQL COPY files, returns a JSON report.
     #[pyfunction]
-    #[pyo3(signature = (loan_type, credits_in, payments_in, credits_out, payments_out, mapping, sample_cap=100))]
+    #[pyo3(signature = (loan_type, credits_in, payments_in, credits_out, payments_out, mapping, sample_cap=100, plain_rate_is_percent=None))]
     #[allow(clippy::too_many_arguments)]
     fn process(
         py: Python<'_>,
@@ -29,6 +29,7 @@ mod python {
         payments_out: PathBuf,
         mapping: HashMap<String, String>,
         sample_cap: u64,
+        plain_rate_is_percent: Option<bool>,
     ) -> PyResult<String> {
         // The GIL is not needed here, so other Python threads continue.
         py.detach(|| {
@@ -40,6 +41,7 @@ mod python {
                 payments_out: &payments_out,
                 mapping: mapping.into_iter().collect(),
                 sample_cap,
+                plain_rate_is_percent,
             })
         })
         .map(|v| v.to_string())

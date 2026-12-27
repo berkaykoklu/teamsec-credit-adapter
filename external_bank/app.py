@@ -70,6 +70,9 @@ def read_meta(base: Path) -> dict:
 def inspect(path: Path) -> dict:
     """Finds the encoding, the delimiter and the row count without loading the file."""
     for encoding in ("utf-8-sig", "cp1254"):
+        if encoding == "cp1254" and has_utf8_letters(path):
+            # One damaged byte must not turn a UTF-8 file into wrong letters.
+            raise HTTPException(400, "the UTF-8 text is damaged")
         try:
             with path.open(encoding=encoding, newline="") as f:
                 header_line = f.readline()
@@ -86,6 +89,12 @@ def inspect(path: Path) -> dict:
             raise HTTPException(400, "the header has duplicate column names")
         return {"encoding": encoding, "delimiter": delimiter, "header": header, "rows": rows}
     raise HTTPException(400, "unknown text encoding")
+
+
+def has_utf8_letters(path: Path) -> bool:
+    """True if the file has Turkish letters in UTF-8 (two bytes, the first is C3, C4 or C5)."""
+    with path.open("rb") as f:
+        return any(re.search(rb"[\xc3-\xc5][\x80-\xbf]", line) for line in f)
 
 
 def store(base: Path, dataset: Dataset, tmp: Path) -> dict:
@@ -111,12 +120,11 @@ def store(base: Path, dataset: Dataset, tmp: Path) -> dict:
 
 
 def version_of(meta: dict) -> dict:
-    """The version is a content hash. Equal content gives an equal version."""
+    """The version is `<credits hash>-<payments hash>`. Equal content gives an equal version."""
     parts = [meta.get(d.value) for d in Dataset]
     if not all(parts):
         return {"version": None}
-    joined = "|".join(p["sha256"] for p in parts)
-    return {"version": hashlib.sha256(joined.encode()).hexdigest()[:32]}
+    return {"version": "-".join(p["sha256"][:24] for p in parts)}
 
 
 async def receive(request: Request, base: Path) -> Path:
@@ -182,21 +190,34 @@ def merge(base: Path, dataset: Dataset, delta: Path, out: Path) -> None:
     if unknown or missing:
         raise HTTPException(400, f"the columns do not match: {', '.join(sorted(unknown | missing))}")
 
+    header = current["header"]
+    index = {name: n for n, name in enumerate(header)}
+
     def rows(path, meta):
         with path.open(encoding=meta["encoding"], newline="") as f:
-            yield from csv.DictReader(f, delimiter=meta["delimiter"])
-
-    def key(row):
-        return tuple((row[k] or "").strip() for k in KEYS[dataset])
+            reader = csv.reader(f, delimiter=meta["delimiter"])
+            next(reader)
+            yield from (row for row in reader if row)
 
     # Only the update is in memory. The current file is read row by row.
-    changes = {key(r): r for r in rows(delta, info)}
+    changes = {}
+    for n, row in enumerate(rows(delta, info), 1):
+        if len(row) != len(info["header"]):
+            raise HTTPException(400, f"row {n} has {len(row)} values, the header has {len(info['header'])}")
+        change = {index[name]: value for name, value in zip(info["header"], row, strict=True)}
+        changes[tuple(change[index[k]].strip() for k in KEYS[dataset])] = change
+
     with out.open("w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, current["header"], delimiter=current["delimiter"], extrasaction="ignore")
-        w.writeheader()
+        w = csv.writer(f, delimiter=current["delimiter"])
+        w.writerow(header)
         for row in rows(base / current["file"], current):
-            w.writerow(row | changes.pop(key(row), {}))
-        w.writerows(changes.values())
+            # A damaged row stays as it is. The adapter must see it and report it.
+            if len(row) == len(header):
+                for n, value in changes.pop(tuple(row[index[k]].strip() for k in KEYS[dataset]), {}).items():
+                    row[n] = value
+            w.writerow(row)
+        for change in changes.values():
+            w.writerow([change.get(n, "") for n in range(len(header))])
 
 
 @app.get("/banks/{bank_id}/{loan_type}")

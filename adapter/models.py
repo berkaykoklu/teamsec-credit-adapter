@@ -40,6 +40,7 @@ class SyncRun(models.Model):
     force = models.BooleanField(default=False)
     status = models.CharField(max_length=10, choices=Status, default=Status.QUEUED)
     source_version = models.CharField(max_length=64, blank=True)
+    retryable = models.BooleanField(default=False)  # rejected only because the LLM was not available
     message = models.CharField(max_length=500, blank=True)
     credit_rows = models.IntegerField(default=0)
     payment_rows = models.IntegerField(default=0)

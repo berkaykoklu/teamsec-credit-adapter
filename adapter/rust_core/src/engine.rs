@@ -37,6 +37,8 @@ pub struct Options<'a> {
     /// Approved mappings for unknown status values: category_key(raw) -> code.
     pub mapping: FxHashMap<String, String>,
     pub sample_cap: u64,
+    /// Unit of rates without a unit in the text. None: find it from the column.
+    pub plain_rate_is_percent: Option<bool>,
 }
 
 /// A normalised value.
@@ -142,13 +144,13 @@ impl State<'_> {
                 Err(b) => fail(self, number_rule(b)),
                 Ok(v) if v.is_sign_negative() && !v.is_zero() => fail(self, "NEGATIVE_VALUE"),
                 Ok(v) if v >= Decimal::from(1_000_000_000_000_000i64) => fail(self, "OUT_OF_RANGE"),
-                Ok(v) => Cell::Number(v),
+                Ok(v) => self.rounded(dataset, f, raw, row, key, v, 4),
             },
-            Kind::Rate => match norm::rate(raw, self.percent_columns.contains(f.name)) {
+            Kind::Rate { max } => match norm::rate(raw, self.percent_columns.contains(f.name)) {
                 Err(b) => fail(self, number_rule(b)),
                 Ok((v, _)) if v.is_sign_negative() && !v.is_zero() => fail(self, "NEGATIVE_VALUE"),
-                // 1000 % a year. A higher rate is a unit error.
-                Ok((v, _)) if v > Decimal::TEN => fail(self, "OUT_OF_RANGE"),
+                // A higher rate is a unit error.
+                Ok((v, _)) if v > Decimal::from(max) => fail(self, "OUT_OF_RANGE"),
                 Ok((v, unit)) => {
                     self.count_format(dataset, f.name, match unit {
                         RateUnit::Percent => "with %",
@@ -156,7 +158,7 @@ impl State<'_> {
                         RateUnit::Bare if self.percent_columns.contains(f.name) => "number, percent",
                         RateUnit::Bare => "number, fraction",
                     });
-                    Cell::Number(v)
+                    self.rounded(dataset, f, raw, row, key, v, 8)
                 }
             },
             Kind::Probability => match norm::number(raw, false) {
@@ -165,14 +167,36 @@ impl State<'_> {
                 Ok(v) => Cell::Number(v),
             },
             Kind::Int { min, max } => match whole(raw) {
-                None => fail(self, "INVALID_NUMBER"),
-                Some(v) if v < min || v > max => fail(self, "OUT_OF_RANGE"),
-                Some(v) => Cell::Int(v),
+                Err(b) => fail(self, number_rule(b)),
+                Ok(v) if v < min || v > max => fail(self, "OUT_OF_RANGE"),
+                Ok(v) => Cell::Int(v),
             },
             Kind::IntCode => match whole(raw) {
-                Some(v) if (0..1_000_000).contains(&v) => Cell::Int(v),
-                _ => fail(self, "INVALID_NUMBER"),
+                Err(b) => fail(self, number_rule(b)),
+                Ok(v) if !(0..1_000_000).contains(&v) => fail(self, "OUT_OF_RANGE"),
+                Ok(v) => Cell::Int(v),
             },
+        }
+    }
+
+    /// The warehouse has a fixed number of decimals. A lost decimal is reported.
+    #[allow(clippy::too_many_arguments)]
+    fn rounded(&mut self, dataset: &'static str, f: &Field, raw: &str, row: u64, key: &str, v: Decimal, decimals: u32) -> Cell {
+        let short = v.round_dp(decimals);
+        if short != v {
+            self.issues.add(Warning, "ROUNDED", dataset, f.name, row, key, Some(raw), Some(short.to_string()));
+        }
+        Cell::Number(short)
+    }
+
+    /// Checks the column names once per file. This finds a file of the wrong loan type.
+    fn check_columns(&mut self, dataset: &'static str, cols: &Columns, line: &[u8]) {
+        let (missing, unknown) = cols.compare(line);
+        for name in missing {
+            self.issues.add(Error, "MISSING_COLUMN", dataset, name, 0, "", None, None);
+        }
+        for name in unknown.iter().filter(|n| *n != "_extra") {
+            self.issues.add(Warning, "UNKNOWN_COLUMN", dataset, "", 0, "", Some(name), None);
         }
     }
 
@@ -192,12 +216,19 @@ impl State<'_> {
     }
 }
 
-/// "12" and "12.0" are whole numbers, "12.5" is not.
-fn whole(raw: &str) -> Option<i64> {
-    raw.parse().ok().or_else(|| {
-        let v = norm::number(raw, false).ok()?;
-        v.fract().is_zero().then(|| v.to_i64()).flatten()
-    })
+/// "12" and "12.0" are whole numbers, "12.5" is not. "1.000" can be 1 or 1000, so it is refused.
+fn whole(raw: &str) -> Result<i64, Bad> {
+    if let Ok(v) = raw.parse() {
+        return Ok(v);
+    }
+    if raw.contains(char::is_alphabetic) {
+        return Err(Bad::Number);
+    }
+    let v = norm::number(raw, true)?;
+    if !v.fract().is_zero() {
+        return Err(Bad::Number);
+    }
+    v.to_i64().ok_or(Bad::Number)
 }
 
 /// Writes the normalised values and, as the last column, the row exactly as the bank sent it.
@@ -303,12 +334,15 @@ pub fn run(o: &Options) -> io::Result<Value> {
 /// Pass 1. Bad lines are reported in pass 3, so they are skipped here.
 fn scan_credits(o: &Options, schema: &'static [Field], st: &mut State) -> io::Result<(FxHashMap<Box<str>, u32>, u64)> {
     let cols = Columns::new(schema);
-    let rates: Vec<usize> = (0..schema.len()).filter(|&i| schema[i].kind == Kind::Rate).collect();
+    let rates: Vec<usize> = (0..schema.len()).filter(|&i| matches!(schema[i].kind, Kind::Rate { .. })).collect();
     let mut above_one = vec![0u64; rates.len()];
     let mut below_one = vec![0u64; rates.len()];
     let mut loans: FxHashMap<Box<str>, u32> = FxHashMap::default();
     let mut lines = Lines::open(o.credits_in)?;
-    while let Some((_, line)) = lines.next_line()? {
+    while let Some((n, line)) = lines.next_line()? {
+        if n == 1 {
+            st.check_columns(CREDITS, &cols, line);
+        }
         let Ok(row) = cols.parse(line) else { continue };
         if let Some(id) = text(&row, 0) {
             let next = loans.len() as u32;
@@ -324,15 +358,19 @@ fn scan_credits(o: &Options, schema: &'static [Field], st: &mut State) -> io::Re
             }
         }
     }
-    // One column has one unit. If any plain number is above 1, the column is in percent,
-    // and 0.85 in that column is 0.85 %, not 85 %.
+    // One column has one unit. If the bank has a configured unit, use it. If not:
+    // all above 1 = percent, all from 0 to 1 = fraction (with a warning), mixed = error.
+    // We do not guess for a mixed column: 0.85 can be 0.85 % or 85 %, a factor of 100.
     for (n, &i) in rates.iter().enumerate() {
-        if above_one[n] > 0 {
-            st.percent_columns.insert(schema[i].name);
-            if below_one[n] > 0 {
-                let note = format!("{} rows above 1, {} rows from 0 to 1", above_one[n], below_one[n]);
-                st.issues.add(Warning, "RATE_UNIT_MIXED", CREDITS, schema[i].name, 0, "", Some(&note), Some("percent".into()));
-            }
+        let name = schema[i].name;
+        let percent = o.plain_rate_is_percent.unwrap_or(above_one[n] > 0);
+        if percent {
+            st.percent_columns.insert(name);
+        }
+        if o.plain_rate_is_percent.is_none() && below_one[n] > 0 {
+            let note = format!("{} rows above 1, {} rows from 0 to 1", above_one[n], below_one[n]);
+            let (severity, rule) = if percent { (Error, "RATE_UNIT_MIXED") } else { (Warning, "RATE_UNIT_ASSUMED") };
+            st.issues.add(severity, rule, CREDITS, name, 0, "", Some(&note), (!percent).then(|| "fraction".into()));
         }
     }
     Ok((loans, lines.row))
@@ -349,6 +387,9 @@ fn load_payments(o: &Options, loans: &FxHashMap<Box<str>, u32>, plans: &mut [Pla
     let mut buf = String::new();
     let mut lines = Lines::open(o.payments_in)?;
     while let Some((n, line)) = lines.next_line()? {
+        if n == 1 {
+            st.check_columns(PAYMENTS, &cols, line);
+        }
         let row = match parse_row(&cols, line) {
             Ok(r) => r,
             Err(e) => {
@@ -442,6 +483,9 @@ fn load_credits(o: &Options, schema: &'static [Field], loans: &FxHashMap<Box<str
                 st.issues.add(Warning, "BALANCE_ABOVE_ORIGINAL", CREDITS, "outstanding_principal_balance", n, &key, text(&row, balance), None);
             }
         }
+        if cells[status].is("CLOSED") && cells[balance].number().is_some_and(|b| !b.is_zero()) {
+            st.issues.add(Warning, "CLOSED_WITH_BALANCE", CREDITS, "outstanding_principal_balance", n, &key, text(&row, balance), None);
+        }
         if cells[status].is("CLOSED") && cells[closing] == Cell::Null {
             st.issues.add(Warning, "CLOSED_WITHOUT_DATE", CREDITS, "loan_closing_date", n, &key, None, None);
         }
@@ -452,10 +496,19 @@ fn load_credits(o: &Options, schema: &'static [Field], loans: &FxHashMap<Box<str
         }
         match plan {
             Some(p) if p.rows == 0 => {
-                st.issues.add(Warning, "NO_PAYMENT_PLAN", CREDITS, "loan_account_number", n, &key, Some(&key), None);
+                st.issues.add(Error, "NO_PAYMENT_PLAN", CREDITS, "loan_account_number", n, &key, Some(&key), None);
             }
-            // The plan is trusted only if it is complete: installments 1..n, no errors.
-            Some(p) if !p.broken && p.last_no == p.rows => {
+            // A missing installment is missing cash flow, so the load stops.
+            // The plan is trusted only if it is complete: installments 1..n, up to the maturity.
+            Some(p) if !p.broken && p.last_no != p.rows => {
+                let note = format!("{} rows, last installment {}", p.rows, p.last_no);
+                st.issues.add(Error, "PLAN_HAS_GAPS", CREDITS, "loan_account_number", n, &key, Some(&note), None);
+            }
+            Some(p) if !p.broken && cells[maturity].date().is_some_and(|m| p.last_due < m) => {
+                let note = format!("plan ends {}, maturity {}", norm::iso(p.last_due), text(&row, maturity).unwrap_or(""));
+                st.issues.add(Error, "PLAN_ENDS_EARLY", CREDITS, "final_maturity_date", n, &key, Some(&note), None);
+            }
+            Some(p) if !p.broken => {
                 let want = [i64::from(p.rows), i64::from(p.rows - p.closed), i64::from(p.closed)];
                 let have = [cells[total].int(), cells[open].int(), cells[paid].int()];
                 if have.iter().all(Option::is_some) && have != want.map(Some) {
@@ -492,7 +545,9 @@ mod tests {
             "outstanding_installment_count": "1", "paid_installment_count": "1", "first_payment_date": "20250201",
             "original_loan_amount": "1000", "outstanding_principal_balance": "500", "nominal_interest_rate": "50",
             "total_interest_amount": "10", "kkdf_rate": "15", "kkdf_amount": "1", "bsmv_rate": "15",
-            "bsmv_amount": "1", "loan_start_date": "20250101",
+            "bsmv_amount": "1", "loan_start_date": "20250101", "loan_closing_date": "", "grace_period_months": "0",
+            "installment_frequency": "1", "internal_rating": "3", "external_rating": "", "insurance_included": "H",
+            "customer_district_code": "D1", "customer_province_code": "P1",
         });
         for (k, x) in change {
             v[*k] = json!(x);
@@ -505,7 +560,7 @@ mod tests {
             "loan_account_number": id, "installment_number": no, "scheduled_payment_date": format!("2025-0{}-01", no + 1),
             "installment_amount": "500", "principal_component": "490", "interest_component": "10", "kkdf_component": "0",
             "bsmv_component": "0", "installment_status": "A", "remaining_principal": "0", "remaining_interest": "0",
-            "remaining_kkdf": "0", "remaining_bsmv": "0",
+            "remaining_kkdf": "0", "remaining_bsmv": "0", "actual_payment_date": "",
         });
         if no == 1 {
             v["installment_status"] = json!("K");
@@ -518,12 +573,17 @@ mod tests {
     }
 
     fn check(credits: &[String], payments: &[String], mapping: &[(&str, &str)]) -> (Value, String) {
+        check_with("RETAIL", credits, payments, mapping, None)
+    }
+
+    fn check_with(loan_type: &str, credits: &[String], payments: &[String], mapping: &[(&str, &str)], percent: Option<bool>) -> (Value, String) {
         let dir = tempfile::tempdir().unwrap();
         let p = |n: &str| dir.path().join(n);
         std::fs::write(p("c"), credits.join("\n")).unwrap();
         std::fs::write(p("p"), payments.join("\n")).unwrap();
         let report = run(&Options {
-            loan_type: "RETAIL",
+            loan_type,
+            plain_rate_is_percent: percent,
             credits_in: &p("c"),
             payments_in: &p("p"),
             credits_out: &p("co"),
@@ -579,7 +639,7 @@ mod tests {
 
     #[test]
     fn bank_row_is_kept_as_it_was_sent() {
-        let row = credit("L1", &[("nominal_interest_rate", "%18,5"), ("customer_id", "a\\b\"c"), ("fixed_paid_installment_count", "77"), ("extra", "x")]);
+        let row = credit("L1", &[("nominal_interest_rate", "%18,5"), ("customer_id", "a\\b\"c"), ("fixed_paid_installment_count", "77")]);
         let (r, out) = check(&[row.clone()], &plan("L1"), &[]);
         assert_eq!(r["error_count"], 0);
         let last = out.trim_end().rsplit('\t').next().unwrap().replace("\\\\", "\\");
@@ -595,20 +655,144 @@ mod tests {
         }
     }
 
+    /// One wrong value per rule. The data is clean except for this value,
+    /// so the test fails if the rule is removed or if a different rule reacts.
     #[test]
-    fn incomplete_plan_does_not_correct_the_loan() {
-        // Installment 1 is missing, so the plan cannot prove that the total is wrong.
-        let (r, out) = check(&[credit("L1", &[])], &[payment("L1", 2, &[])], &[]);
-        assert_eq!(rules(&r), Vec::<&str>::new());
-        assert!(out.contains("\t2\t1\t1\t2\t1\t1\t"));
+    fn every_credit_rule() {
+        let long = "x".repeat(101);
+        for (rule, severity, field, value) in [
+            ("MISSING_REQUIRED", "ERROR", "customer_id", " "),
+            ("INVALID_TEXT", "ERROR", "customer_id", "a\u{7}b"),
+            ("INVALID_TEXT", "ERROR", "customer_id", long.as_str()),
+            ("UNKNOWN_CODE", "ERROR", "customer_type", "Z"),
+            ("UNKNOWN_CODE", "ERROR", "insurance_included", "belki"),
+            ("UNKNOWN_CATEGORY", "ERROR", "loan_status_code", "KPL"),
+            ("INVALID_DATE", "ERROR", "loan_start_date", "31.02.2025"),
+            ("INVALID_NUMBER", "ERROR", "original_loan_amount", "abc"),
+            ("AMBIGUOUS_NUMBER", "ERROR", "original_loan_amount", "1.234"),
+            ("NEGATIVE_VALUE", "ERROR", "total_interest_amount", "-1"),
+            ("OUT_OF_RANGE", "ERROR", "original_loan_amount", "1000000000000000"),
+            ("NEGATIVE_VALUE", "ERROR", "nominal_interest_rate", "-5%"),
+            ("OUT_OF_RANGE", "ERROR", "nominal_interest_rate", "1001%"),
+            ("OUT_OF_RANGE", "ERROR", "bsmv_rate", "500"),
+            ("OUT_OF_RANGE", "ERROR", "kkdf_rate", "101%"),
+            ("OUT_OF_RANGE", "ERROR", "days_past_due", "-1"),
+            ("OUT_OF_RANGE", "ERROR", "days_past_due", "20001"),
+            ("AMBIGUOUS_NUMBER", "ERROR", "days_past_due", "1.000"),
+            ("INVALID_NUMBER", "ERROR", "days_past_due", "1.5"),
+            ("INVALID_NUMBER", "ERROR", "days_past_due", "5 TL"),
+            ("MATURITY_BEFORE_START", "ERROR", "loan_start_date", "20260101"),
+            ("PLAN_ENDS_EARLY", "ERROR", "final_maturity_date", "20250401"),
+            ("MATURITY_NOT_IN_PLAN", "WARNING", "final_maturity_date", "20250215"),
+            ("FIRST_PAYMENT_NOT_IN_PLAN", "WARNING", "first_payment_date", "20250202"),
+            ("FIRST_PAYMENT_BEFORE_START", "WARNING", "loan_start_date", "20250210"),
+            ("BALANCE_ABOVE_ORIGINAL", "WARNING", "outstanding_principal_balance", "1001"),
+            ("CLOSED_WITH_BALANCE", "WARNING", "loan_status_code", "K"),
+            ("CLOSED_WITHOUT_DATE", "WARNING", "loan_status_code", "K"),
+            ("ROUNDED", "WARNING", "original_loan_amount", "12345.67899"),
+            ("ROUNDED", "WARNING", "nominal_interest_rate", "50.1234567"),
+            ("INSTALLMENT_COUNT_FROM_PLAN", "CORRECTED", "paid_installment_count", "0"),
+        ] {
+            let (r, _) = check(&[credit("L1", &[(field, value)])], &plan("L1"), &[]);
+            let found = r["summary"].as_array().unwrap();
+            assert!(found.iter().any(|v| v["rule"] == rule && v["severity"] == severity), "{rule} {field}={value}: {found:?}");
+            assert_eq!(r["error_count"].as_u64().unwrap() > 0, severity == "ERROR", "{rule} {field}={value}: {found:?}");
+        }
     }
 
     #[test]
-    fn small_percent_is_not_read_as_a_fraction() {
+    fn every_payment_rule() {
+        for (rule, severity, no, field, value) in [
+            ("MISSING_REQUIRED", "ERROR", 1, "installment_amount", ""),
+            ("INVALID_DATE", "ERROR", 1, "actual_payment_date", "20251301"),
+            ("NEGATIVE_VALUE", "ERROR", 1, "principal_component", "-490"),
+            ("OUT_OF_RANGE", "ERROR", 1, "installment_number", "0"),
+            ("OUT_OF_RANGE", "ERROR", 1, "installment_number", "601"),
+            ("UNKNOWN_CATEGORY", "ERROR", 1, "installment_status", "?"),
+            ("PAID_WITHOUT_DATE", "WARNING", 1, "actual_payment_date", ""),
+            ("OPEN_WITH_PAYMENT_DATE", "WARNING", 2, "actual_payment_date", "20250228"),
+        ] {
+            let change = [(field, value)];
+            let rows: Vec<_> = (1..=2).map(|i| payment("L1", i, if i == no { &change[..] } else { &[] })).collect();
+            let (r, _) = check(&[credit("L1", &[])], &rows, &[]);
+            let found = r["summary"].as_array().unwrap();
+            assert!(found.iter().any(|v| v["rule"] == rule && v["severity"] == severity), "{rule} {field}={value}: {found:?}");
+            assert_eq!(r["error_count"].as_u64().unwrap() > 0, severity == "ERROR", "{rule} {field}={value}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn broken_payment_line_is_an_error() {
+        let (r, _) = check(&[credit("L1", &[])], &[plan("L1"), vec!["{\"x\"".into()]].concat(), &[]);
+        assert_eq!((rules(&r), r["error_count"].as_u64()), (vec!["INVALID_ROW"], Some(1)));
+    }
+
+    #[test]
+    fn commercial_codes_and_probability_have_a_range() {
+        let more = [
+            ("loan_product_type", "4"), ("loan_status_flag", "A"), ("customer_region_code", "R1"), ("sector_code", "4"),
+            ("internal_credit_rating", "3"), ("risk_class", "1"), ("customer_segment", "1"),
+        ];
+        for (value, sector, errors) in [("0.02", "4", 0), ("1.01", "4", 1), ("-0.1", "4", 1), ("0.02", "1000000", 1), ("0.02", "-4", 1)] {
+            let c = credit("L1", &[&more[..], &[("default_probability", value), ("sector_code", sector)]].concat());
+            let (r, _) = check_with("COMMERCIAL", &[c], &plan("L1"), &[], None);
+            assert_eq!(r["error_count"], errors, "{value} {sector}");
+        }
+    }
+
+    #[test]
+    fn missing_payments_stop_the_load() {
+        let two = [credit("L1", &[]), credit("L2", &[])];
+        let (r, _) = check(&two, &plan("L1"), &[]);
+        assert_eq!(rules(&r), ["NO_PAYMENT_PLAN"]);
+        // The middle of the plan is missing.
+        let (r, _) = check(&two[..1], &[payment("L1", 2, &[])], &[]);
+        assert_eq!(rules(&r), ["PLAN_HAS_GAPS"]);
+        // The end of the plan is missing. The numbers 1..n alone do not show it.
+        let (r, out) = check(&two[..1], &[payment("L1", 1, &[])], &[]);
+        assert_eq!(rules(&r), ["PLAN_ENDS_EARLY"]);
+        assert!(out.contains("\t2\t1\t1\t2\t1\t1\t"), "the short plan does not correct the loan: {out}");
+        assert_eq!(r["error_count"], 1);
+    }
+
+    #[test]
+    fn broken_plan_does_not_correct_the_loan() {
+        let c = [credit("L1", &[("total_installment_count", "9")])];
+        let p = [payment("L1", 1, &[]), payment("L1", 2, &[("installment_amount", "x")])];
+        let (r, out) = check(&c, &p, &[]);
+        assert_eq!(rules(&r), ["INVALID_NUMBER"]);
+        assert!(out.contains("\t9\t1\t1\t9\t1\t1\t"), "{out}");
+    }
+
+    #[test]
+    fn file_of_the_other_loan_type_is_refused() {
+        let (r, _) = check_with("COMMERCIAL", &[credit("L1", &[])], &plan("L1"), &[], None);
+        let of = |rule: &str| r["samples"].as_array().unwrap().iter().filter(|s| s["rule"] == rule).count();
+        assert_eq!(of("MISSING_COLUMN"), 8);
+        assert_eq!(of("UNKNOWN_COLUMN"), 3);
+    }
+
+    #[test]
+    fn unknown_column_is_a_warning() {
+        let (r, _) = check(&[credit("L1", &[("branch", "x")])], &plan("L1"), &[]);
+        assert_eq!((rules(&r), r["error_count"].as_u64()), (vec!["UNKNOWN_COLUMN"], Some(0)));
+    }
+
+    #[test]
+    fn unit_of_a_mixed_rate_column_is_not_guessed() {
         let p: Vec<_> = [plan("L1"), plan("L2")].concat();
-        let (r, out) = check(&[credit("L1", &[("nominal_interest_rate", "0.85")]), credit("L2", &[])], &p, &[]);
-        assert_eq!(rules(&r), ["RATE_UNIT_MIXED"]);
-        assert!(out.lines().next().unwrap().contains("\t0.0085\t"), "{out}");
+        let c = [credit("L1", &[("nominal_interest_rate", "0.45")]), credit("L2", &[("nominal_interest_rate", "1.05")])];
+        let first_rate = |out: &str| out.lines().next().unwrap().split('\t').nth(15).unwrap().to_string();
+        let (r, _) = check(&c, &p, &[]);
+        assert_eq!((rules(&r), r["error_count"].as_u64()), (vec!["RATE_UNIT_MIXED"], Some(1)));
+        // The unit of the bank is configured, so there is nothing to guess.
+        let (r, out) = check_with("RETAIL", &c, &p, &[], Some(true));
+        assert_eq!((rules(&r).len(), first_rate(&out).as_str()), (0, "0.0045"));
+        let (r, out) = check_with("RETAIL", &[c[0].clone()], &plan("L1"), &[], Some(false));
+        assert!(first_rate(&out) == "0.45" && !rules(&r).contains(&"RATE_UNIT_ASSUMED"));
+        // Only values below 1: a fraction, and the user sees the assumption.
+        let (r, out) = check(&c[..1], &plan("L1"), &[]);
+        assert_eq!((rules(&r), first_rate(&out).as_str()), (vec!["RATE_UNIT_ASSUMED"], "0.45"));
     }
 
     #[test]

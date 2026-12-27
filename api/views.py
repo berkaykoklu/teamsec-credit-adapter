@@ -14,6 +14,32 @@ from adapter.tenancy import tenant_scope
 from api.auth import create_token
 
 
+def text(value) -> str:
+    """Refuses characters that PostgreSQL cannot store (NUL, half of a surrogate pair)."""
+    value = "" if value is None else str(value)
+    if "\0" in value or not value.isprintable():
+        raise ValidationError("the request has an invalid character")
+    return value
+
+
+class IncompleteUpload(Exception):
+    pass
+
+
+def complete_body(stream, expected: int):
+    """Gives the body in small parts. Raises if the client stops before the end.
+
+    A closed connection looks like the end of the file. Without this check
+    the bank would store half of a file as a complete file.
+    """
+    received = 0
+    while chunk := stream.read(1 << 18):
+        received += len(chunk)
+        yield chunk
+    if received != expected:
+        raise IncompleteUpload
+
+
 class TokenView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -25,7 +51,7 @@ class TokenView(APIView):
 
     def post(self, request):
         data = request.data if isinstance(request.data, dict) else {}
-        user = authenticate(username=str(data.get("username", "")), password=str(data.get("password", "")))
+        user = authenticate(username=text(data.get("username")), password=text(data.get("password")))
         member = TenantUser.objects.filter(user=user).first() if user else None
         if member is None:
             raise AuthenticationFailed("wrong user name or password")
@@ -71,8 +97,12 @@ class SyncView(TenantView):
         return Response(run_json(run), status=202 if created else 200)
 
     def get(self, request):
-        with tenant_scope(self.tenant(request.query_params)):
-            return Response({"items": [run_json(r) for r in SyncRun.objects.order_by("-created_at")[:20]]})
+        q = request.query_params
+        with tenant_scope(self.tenant(q)):
+            runs = SyncRun.objects.order_by("-created_at")
+            if q.get("loan_type"):
+                runs = runs.filter(loan_type=self.choice(q, "loan_type", LoanType.values))
+            return Response({"items": [run_json(r) for r in runs[:20]]})
 
 
 class SyncDetailView(TenantView):
@@ -98,7 +128,12 @@ class DataView(TenantView):
         if not 1 <= limit <= 1000:
             raise ValidationError({"limit": "use a number from 1 to 1000"})
         rows = warehouse.read_page(
-            tenant_id, loan_type, dataset, limit + 1, self.cursor(q.get("after"), dataset), q.get("loan_account_number")
+            tenant_id,
+            loan_type,
+            dataset,
+            limit + 1,
+            self.cursor(q.get("after"), dataset),
+            text(q.get("loan_account_number")),
         )
         page, more = rows[:limit], len(rows) > limit
         after = json.dumps([page[-1][k] for k in warehouse.KEYS[dataset]]) if more else None
@@ -126,8 +161,9 @@ class DataView(TenantView):
             value = json.loads(raw)
         except ValueError:
             value = None
-        if not isinstance(value, list) or [type(v) for v in value] != types or "\0" in value[0]:
+        if not isinstance(value, list) or [type(v) for v in value] != types:
             raise ValidationError({"after": "use the next_after value of the last page"})
+        text(value[0])
         return value
 
 
@@ -177,10 +213,15 @@ class UploadView(TenantView):
     def forward(self, request, update: bool):
         tenant_id, loan_type = self.scope(request.query_params)
         dataset = self.choice(request.query_params, "dataset", sync.DATASETS)
-        stream = request._request
+        try:
+            size = int(request.META.get("CONTENT_LENGTH") or "")
+        except ValueError:
+            return Response({"detail": "the header Content-Length is necessary"}, status=411)
         try:
             with BankClient(tenant_id) as bank:
-                status, body = bank.upload(loan_type, dataset, iter(lambda: stream.read(1 << 18), b""), update)
+                status, body = bank.upload(loan_type, dataset, complete_body(request._request, size), update)
+        except IncompleteUpload:
+            return Response({"detail": "the upload stopped before the end"}, status=400)
         except BankError as e:
             return Response({"detail": str(e)}, status=502)
         return Response(body, status=status)

@@ -16,7 +16,10 @@ const LABELS = {
   BALANCE_ABOVE_ORIGINAL: "Kalan borç, ilk tutardan büyük", INSTALLMENT_COUNT_FROM_PLAN: "Taksit sayısı ödeme planından düzeltildi",
   CATEGORY_MAPPED_BY_LLM: "Durum değeri AI ile eşlendi", NO_PAYMENT_PLAN: "Ödeme planı yok",
   FIRST_PAYMENT_NOT_IN_PLAN: "İlk ödeme tarihi planla uyuşmuyor", MATURITY_NOT_IN_PLAN: "Vade tarihi planla uyuşmuyor",
-  RATE_UNIT_MIXED: "Oran sütununda 1'in altında ve üstünde değerler var", CLOSED_WITHOUT_DATE: "Kapalı kredinin kapanış tarihi yok",
+  RATE_UNIT_MIXED: "Oran birimi belirsiz (1'in altında ve üstünde değerler var)", RATE_UNIT_ASSUMED: "Oranlar ondalık kabul edildi (0,85 = %85)",
+  MISSING_COLUMN: "Sütun eksik (yanlış kredi tipi olabilir)", UNKNOWN_COLUMN: "Tanınmayan sütun, kullanılmadı",
+  PLAN_HAS_GAPS: "Ödeme planında eksik taksit var", PLAN_ENDS_EARLY: "Ödeme planı vadeden önce bitiyor",
+  ROUNDED: "Fazla ondalık basamak yuvarlandı", CLOSED_WITH_BALANCE: "Kapalı kredinin borcu var", CLOSED_WITHOUT_DATE: "Kapalı kredinin kapanış tarihi yok",
   PAID_WITHOUT_DATE: "Ödenmiş taksitin ödeme tarihi yok", OPEN_WITH_PAYMENT_DATE: "Açık taksitte ödeme tarihi var",
   // others
   ERROR: "Hata", WARNING: "Uyarı", CORRECTED: "Düzeltildi", credits: "Krediler", payments: "Ödeme planı",
@@ -29,7 +32,9 @@ const TONE = {
 const label = (v) => LABELS[v] ?? v;
 const int = new Intl.NumberFormat("tr-TR");
 const dec = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 4 });
-const compact = new Intl.NumberFormat("tr-TR", { notation: "compact", maximumFractionDigits: 1 });
+const compactFormat = new Intl.NumberFormat("tr-TR", { notation: "compact", maximumFractionDigits: 1 });
+// "30 B" means 30 thousand in Turkish, but many people read it as billion.
+const compact = { format: (v) => compactFormat.format(v).replace(/B$/, "bin") };
 const pct = new Intl.NumberFormat("tr-TR", { style: "percent", maximumFractionDigits: 2 });
 const time = (v) => (v ? new Date(v).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "medium" }) : "");
 
@@ -105,7 +110,9 @@ const empty = () => panel("Henüz veri yok", "Önce kredi ve ödeme planı dosya
 
 const views = {
   async overview() {
-    const s = await api(`summary?loan_type=${state.type}`);
+    const [s, { items: runs }] = await Promise.all([api(`summary?loan_type=${state.type}`), api(`sync?loan_type=${state.type}`)]);
+    const loaded = runs.find((r) => r.status === "SUCCEEDED");
+    const last = runs.find((r) => ["SUCCEEDED", "REJECTED", "FAILED"].includes(r.status));
     const t = s.totals;
     if (!t.loans) return [empty()];
     const figures = [
@@ -119,6 +126,8 @@ const views = {
     const area = state.type === "RETAIL" ? "İl" : "Bölge";
     const money = (k) => (r) => int.format(Math.round(r[k]));
     return [
+      last && last.status !== "SUCCEEDED" ? el("p.error", { role: "status" }, `Son yükleme başarısız (${label(last.status)}, ${time(last.finished_at)}). Ekrandaki veri eski.`) : null,
+      loaded ? el("p.muted", `Verinin yüklenme zamanı: ${time(loaded.finished_at)}`) : null,
       el("dl.figures.panel", figures.map(([k, v]) => el("div", el("dt", k), el("dd", v)))),
       chart("Beklenen nakit akışı", "Açık taksitlerin vade ayına göre toplamı",
         barConfig(s.cash_flow.map((m) => m.month), [
@@ -193,7 +202,7 @@ const views = {
   },
 
   async issues() {
-    const runs = (await api("sync")).items.filter((r) => r.loan_type === state.type && ["SUCCEEDED", "REJECTED"].includes(r.status));
+    const runs = (await api(`sync?loan_type=${state.type}`)).items.filter((r) => ["SUCCEEDED", "REJECTED"].includes(r.status));
     if (!runs.length) return [empty()];
     const run = await api(`sync/${runs[0].id}`);
     const rejected = run.status === "REJECTED";

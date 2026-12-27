@@ -13,7 +13,8 @@ pub enum Kind {
     Date,
     Money,
     /// Percent, fraction or bps in the source. Decimal fraction in the output.
-    Rate,
+    /// `max` is the highest plausible fraction (1 = 100 %).
+    Rate { max: u32 },
     /// Already a fraction between 0 and 1.
     Probability,
     Int { min: i64, max: i64 },
@@ -45,6 +46,9 @@ const fn fixed(name: &'static str, kind: Kind) -> Field {
     Field { name, kind, required: true, derived: true }
 }
 
+/// Interest can be above 100 % a year. A tax rate cannot.
+const INTEREST: Kind = Kind::Rate { max: 10 };
+const TAX: Kind = Kind::Rate { max: 1 };
 const COUNT: Kind = Kind::Int { min: 0, max: 600 };
 // The meaning of T and V is not documented by the bank, so the codes are kept.
 const CUSTOMER_TYPE: Kind = Kind::Code(&["I", "T", "V"]);
@@ -65,11 +69,11 @@ pub static RETAIL: &[Field] = &[
     req("first_payment_date", Kind::Date),
     req("original_loan_amount", Kind::Money),
     req("outstanding_principal_balance", Kind::Money),
-    req("nominal_interest_rate", Kind::Rate),
+    req("nominal_interest_rate", INTEREST),
     req("total_interest_amount", Kind::Money),
-    req("kkdf_rate", Kind::Rate),
+    req("kkdf_rate", TAX),
     req("kkdf_amount", Kind::Money),
-    req("bsmv_rate", Kind::Rate),
+    req("bsmv_rate", TAX),
     req("bsmv_amount", Kind::Money),
     opt("grace_period_months", COUNT),
     opt("installment_frequency", COUNT),
@@ -98,11 +102,11 @@ pub static COMMERCIAL: &[Field] = &[
     req("first_payment_date", Kind::Date),
     req("original_loan_amount", Kind::Money),
     req("outstanding_principal_balance", Kind::Money),
-    req("nominal_interest_rate", Kind::Rate),
+    req("nominal_interest_rate", INTEREST),
     req("total_interest_amount", Kind::Money),
-    req("kkdf_rate", Kind::Rate),
+    req("kkdf_rate", TAX),
     req("kkdf_amount", Kind::Money),
-    req("bsmv_rate", Kind::Rate),
+    req("bsmv_rate", TAX),
     req("bsmv_amount", Kind::Money),
     opt("grace_period_months", COUNT),
     opt("installment_frequency", COUNT),
