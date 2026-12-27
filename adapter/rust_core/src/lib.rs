@@ -1,6 +1,7 @@
 //! Streaming validation, normalisation and profiling of loan files.
 
 pub mod engine;
+pub mod evidence;
 pub mod issues;
 pub mod normalize;
 pub mod profile;

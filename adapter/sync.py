@@ -136,6 +136,7 @@ def _sync(run: SyncRun, bank: BankClient, tmp: Path, classifier) -> None:
         "corrected_count",
         "summary",
         "formats",
+        "examples",
     ):
         setattr(run, name, report[name])
     with tenant_scope(run.tenant_id):

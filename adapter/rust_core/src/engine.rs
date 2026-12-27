@@ -17,6 +17,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+use crate::evidence;
 use crate::issues::{Issues, Severity::*};
 use crate::normalize::{self as norm, Bad, RateUnit, Ymd};
 use crate::profile::Profile;
@@ -194,9 +195,11 @@ impl State<'_> {
         let (missing, unknown) = cols.compare(line);
         for name in missing {
             self.issues.add(Error, "MISSING_COLUMN", dataset, name, 0, "", None, None);
+            self.issues.pin("MISSING_COLUMN", vec![1]);
         }
-        for name in unknown.iter().filter(|n| *n != "_extra") {
+        for name in unknown.iter().filter(|n| !["_extra", "_line"].contains(&n.as_str())) {
             self.issues.add(Warning, "UNKNOWN_COLUMN", dataset, "", 0, "", Some(name), None);
+            self.issues.pin("UNKNOWN_COLUMN", vec![1]);
         }
     }
 
@@ -325,6 +328,7 @@ pub fn run(o: &Options) -> io::Result<Value> {
         "corrected_count": total("CORRECTED"),
         "summary": st.issues.summary(),
         "samples": st.issues.samples,
+        "examples": evidence::collect(&st.issues.samples, o.credits_in, o.payments_in)?,
         "unknown_categories": st.unknown,
         "formats": st.formats,
         "profile": {"credits": credit_profile, "payments": payment_profile},
@@ -337,9 +341,11 @@ fn scan_credits(o: &Options, schema: &'static [Field], st: &mut State) -> io::Re
     let rates: Vec<usize> = (0..schema.len()).filter(|&i| matches!(schema[i].kind, Kind::Rate { .. })).collect();
     let mut above_one = vec![0u64; rates.len()];
     let mut below_one = vec![0u64; rates.len()];
+    let mut examples = vec![[Vec::new(), Vec::new()]; rates.len()]; // rows above 1, rows from 0 to 1
     let mut loans: FxHashMap<Box<str>, u32> = FxHashMap::default();
     let mut lines = Lines::open(o.credits_in)?;
     while let Some((n, line)) = lines.next_line()? {
+        let line_no = n;
         if n == 1 {
             st.check_columns(CREDITS, &cols, line);
         }
@@ -354,6 +360,12 @@ fn scan_credits(o: &Options, schema: &'static [Field], st: &mut State) -> io::Re
                     above_one[n] += 1;
                 } else if v > Decimal::ZERO {
                     below_one[n] += 1;
+                } else {
+                    continue;
+                }
+                let rows = &mut examples[n][usize::from(v <= Decimal::ONE)];
+                if rows.len() < 2 {
+                    rows.push(line_no);
                 }
             }
         }
@@ -371,6 +383,7 @@ fn scan_credits(o: &Options, schema: &'static [Field], st: &mut State) -> io::Re
             let note = format!("{} rows above 1, {} rows from 0 to 1", above_one[n], below_one[n]);
             let (severity, rule) = if percent { (Error, "RATE_UNIT_MIXED") } else { (Warning, "RATE_UNIT_ASSUMED") };
             st.issues.add(severity, rule, CREDITS, name, 0, "", Some(&note), (!percent).then(|| "fraction".into()));
+            st.issues.pin(rule, examples[n].concat());
         }
     }
     Ok((loans, lines.row))
@@ -635,6 +648,58 @@ mod tests {
         assert_eq!(r["samples"][0]["raw"], "total=0 open=1 paid=1");
         // The bank value (0) stays. The fixed columns follow it.
         assert!(out.contains("\t0\t1\t1\t2\t1\t1\t"), "{out}");
+    }
+
+    #[test]
+    fn examples_show_the_source_rows() {
+        // Own row and the plan of the same loan only.
+        let credits = [credit("L0", &[]), credit("L1", &[("total_installment_count", "9")])];
+        let payments = [plan("L0"), plan("L1")].concat();
+        let (r, _) = check(&credits, &payments, &[]);
+        let e = &r["examples"][0];
+        assert_eq!((&e["rule"], &e["key"]), (&json!("INSTALLMENT_COUNT_FROM_PLAN"), &json!("L1")));
+        let rows: Vec<_> = e["rows"].as_array().unwrap().iter().map(|x| (x["dataset"].as_str().unwrap(), x["line"].as_u64().unwrap())).collect();
+        assert_eq!(rows, [("credits", 3), ("payments", 4), ("payments", 5)]);
+        assert_eq!(e["rows"][0]["values"]["total_installment_count"], "9");
+
+        // Both rows of a duplicate loan, each one time.
+        let (r, _) = check(&[credit("L1", &[]), credit("L1", &[])], &plan("L1"), &[]);
+        assert_eq!(r["examples"][0]["rule"], "DUPLICATE_LOAN");
+        assert_eq!(r["examples"][0]["rows"].as_array().unwrap().len(), 2);
+
+        // A mixed rate column shows rows from both sides.
+        let mixed = [credit("L1", &[]), credit("L2", &[("nominal_interest_rate", "0.85")])];
+        let (r, _) = check(&mixed, &[plan("L1"), plan("L2")].concat(), &[]);
+        assert_eq!(r["examples"][0]["rule"], "RATE_UNIT_MIXED");
+        assert_eq!(r["examples"][0]["rows"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn examples_are_limited_and_safe_to_store() {
+        let bad: Vec<_> = (0..9).map(|i| credit(&format!("L{i}"), &[("loan_start_date", "x")])).collect();
+        let plans: Vec<_> = (0..9).flat_map(|i| plan(&format!("L{i}"))).collect();
+        assert_eq!(check(&bad, &plans, &[]).0["examples"].as_array().unwrap().len(), 3);
+        let (r, _) = check(&[credit("L1", &[]), "{\"a\":\"\\u0000\"}".into(), "{\0".into()], &plan("L1"), &[]);
+        assert_eq!(r["examples"].as_array().unwrap().len(), 2);
+        for e in r["examples"].as_array().unwrap() {
+            assert!(e["rows"][0]["text"].is_string() && !e["rows"][0]["text"].as_str().unwrap().contains('\0'));
+        }
+    }
+
+    #[test]
+    fn examples_of_a_gap_a_missing_column_and_a_moved_line() {
+        // Installment 2 is in a damaged row, so it is not a part of the plan.
+        let damaged = payment("L1", 2, &[]).replace('}', ",\"_extra\":[\"x\"]}");
+        let (r, _) = check(&[credit("L1", &[])], &[payment("L1", 1, &[]), damaged, payment("L1", 3, &[])], &[]);
+        let gap = r["examples"].as_array().unwrap().iter().find(|e| e["rule"] == "PLAN_HAS_GAPS").unwrap();
+        let plan_rows = gap["rows"].as_array().unwrap().iter().filter(|x| x["dataset"] == "payments");
+        assert_eq!(plan_rows.map(|x| x["values"]["installment_number"].as_str().unwrap()).collect::<Vec<_>>(), ["1", "3"]);
+
+        let short = credit("L1", &[]).replace("\"customer_id\":\"C1\",", "").replace('}', ",\"_line\":7}");
+        let (r, _) = check(&[short], &plan("L1"), &[]);
+        let e = r["examples"].as_array().unwrap().iter().find(|e| e["rule"] == "MISSING_COLUMN").unwrap();
+        assert_eq!((&e["field"], &e["rows"][0]["line"]), (&json!("customer_id"), &json!(7)));
+        assert!(e["rows"][0]["values"].get("_line").is_none() && !rules(&r).contains(&"UNKNOWN_COLUMN"));
     }
 
     #[test]

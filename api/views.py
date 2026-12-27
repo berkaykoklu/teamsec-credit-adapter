@@ -82,7 +82,7 @@ class TenantView(APIView):
         return self.tenant(params), self.choice(params, "loan_type", LoanType.values)
 
 
-RUN_FIELDS = [f.name for f in SyncRun._meta.fields if f.name not in ("tenant", "force")]
+RUN_FIELDS = [f.name for f in SyncRun._meta.fields if f.name not in ("tenant", "force", "examples")]
 
 
 def run_json(run: SyncRun) -> dict:
@@ -99,7 +99,7 @@ class SyncView(TenantView):
     def get(self, request):
         q = request.query_params
         with tenant_scope(self.tenant(q)):
-            runs = SyncRun.objects.order_by("-created_at")
+            runs = SyncRun.objects.defer("examples").order_by("-created_at")
             if q.get("loan_type"):
                 runs = runs.filter(loan_type=self.choice(q, "loan_type", LoanType.values))
             return Response({"items": [run_json(r) for r in runs[:20]]})
@@ -113,7 +113,7 @@ class SyncDetailView(TenantView):
                 raise NotFound("there is no such sync")  # also for the run of a different bank
             fields = ["severity", "rule", "dataset", "field", "row", "record_key", "raw_value", "corrected_value"]
             issues = SyncIssue.objects.filter(run=run).order_by("id").values(*fields)
-            return Response(run_json(run) | {"issues": list(issues)})
+            return Response(run_json(run) | {"issues": list(issues), "examples": run.examples})
 
 
 class DataView(TenantView):

@@ -63,7 +63,7 @@ class Poller:
     @staticmethod
     def _is_new(tenant_id: str, loan_type: str, version: str, loaded: str | None) -> bool:
         with tenant_scope(tenant_id):
-            last = SyncRun.objects.filter(loan_type=loan_type).order_by("-created_at").first()
+            last = SyncRun.objects.defer("examples").filter(loan_type=loan_type).order_by("-created_at").first()
         if last is None:
             return True
         if last.status in sync.OPEN:
