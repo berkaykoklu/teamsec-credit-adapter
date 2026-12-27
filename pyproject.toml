@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 120
+extend-exclude = ["adapter/migrations/0001_initial.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S"]
+# S608: SQL is built only with psycopg.sql or with a constant function name.
+ignore = ["S101", "S608"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S108", "S310", "S603", "S607"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

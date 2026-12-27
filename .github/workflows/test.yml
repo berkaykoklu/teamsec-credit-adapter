@@ -1,0 +1,39 @@
+name: test
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: ci-only }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
+    env:
+      PGPASSWORD: ci-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: cargo test --manifest-path adapter/rust_core/Cargo.toml
+      - run: pip install -r requirements-dev.txt && pip install ./adapter/rust_core
+      - run: ruff check . && ruff format --check .
+      - name: Create roles and databases
+        run: >
+          psql -h localhost -U postgres -v ON_ERROR_STOP=1 -v owner_password=change-me-owner
+          -v app_password=change-me-app -v db=teamsec -v db_test=teamsec_test -f deploy/init.sql
+      - run: pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env
+      - run: docker compose up --build --detach --quiet-pull
+      - name: Wait for the web service
+        run: timeout 120 sh -c 'until curl -fsS -o /dev/null http://localhost:8000/; do sleep 2; done'
+      - run: scripts/smoke.sh
+      - if: failure()
+        run: docker compose logs

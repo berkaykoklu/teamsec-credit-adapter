@@ -1,0 +1,27 @@
+[package]
+name = "credit_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "credit_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The Python binding is optional so that `cargo test` needs no Python library.
+python = ["dep:pyo3"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["extension-module"], optional = true }
+flate2 = "1"
+rust_decimal = "1"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
