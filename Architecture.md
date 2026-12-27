@@ -55,11 +55,18 @@ Kredi dosyası ile ödeme planı 29.870 kredinin 26.043'ünde farklı taksit say
 
 Kural:
 
-- Düzeltme sadece plan eksiksizse yapılır: taksitler 1'den n'e kadar tam, hatalı satır yok.
-- Her düzeltme raporda `INSTALLMENT_COUNT_FROM_PLAN` olarak sayılır. Eski ve yeni değer örneklerde görünür.
+- Bankanın sayıları kendi sütununda kalır (`total_installment_count` vb.). Doğru sayı `fixed_total_installment_count`, `fixed_outstanding_installment_count` ve `fixed_paid_installment_count` sütunlarına yazılır. Analizde `fixed_` sütunları kullanılır.
+- Düzeltme sadece plan eksiksizse yapılır: taksitler 1'den n'e kadar tam, hatalı satır yok. Değilse `fixed_` sütununda bankanın sayısı durur.
+- Her düzeltme raporda `INSTALLMENT_COUNT_FROM_PLAN` olarak sayılır. İki değer de ambarda durur.
 - İlk ödeme tarihi planla uyuşmayan krediler ayrıca uyarı alır (`FIRST_PAYMENT_NOT_IN_PLAN`).
 
 Bu bir varsayımdır. 220 kredide süre hesabı kredi dosyasına, 429 kredide ikisine de uymaz. Canlı kullanımdan önce bankayla doğrulanmalıdır.
+
+### Bankanın verisi her zaman saklanır
+
+Her satırda `bank_row` sütunu vardır. Bankanın gönderdiği satırı, hiç değiştirmeden JSON olarak tutar. Böylece `2025-09-05` tarihinin bankadan `20250905` olarak geldiği görülebilir. Arayüzde bir kredi aranınca iki değer yan yana çıkar.
+
+Bedeli: 200 MB testinde ödeme tablosu yaklaşık 1 GB büyüdü ve yükleme 40 saniyeden 55 saniyeye çıktı. Denetlenebilir veri için kabul ettik.
 
 ### Atomik değiştirme
 `DELETE` ve `INSERT` aynı transaction içindedir. Okuyan kullanıcı commit'e kadar eski veriyi görür. PostgreSQL, RLS açık tabloda `COPY FROM` komutuna izin vermez. Bu yüzden veri önce geçici tabloya `COPY` ile, sonra `INSERT ... SELECT` ile RLS kuralından geçerek yazılır.
@@ -100,13 +107,13 @@ Celery ve Redis eklemedik. İş sayısı az, sıra tablosu yeterli. Aynı banka 
 
 - Tarihler iki formatta: kredilerde `20250901`, planda `2025-09-01`.
 - 26.043 kredide taksit sayıları ödeme planıyla uyuşmuyor. Kararımız aşağıda.
-- 3.002 kredide kalan borç ilk tutardan büyük. Doğru değer bilinmediği için sadece uyarı verilir. Neden büyük olasılıkla maskeleme.
+- 3.002 kredide kalan anapara ilk tutardan büyük. Alan anaparadır, faiz içermez: ortanca kredide planın kalan anaparasıyla aynıdır. Bu kredilerin 934'ü faizsizdir, yani fark sadece faizle açıklanamaz. Neden büyük olasılıkla maskeleme. Doğru değer bilinmediği için veri değiştirilmez, uyarı verilir.
 - Ticari faiz en çok 8,03, bireysel faiz 44 ile 100 arasında. Ticari faiz aylık olabilir. Bankaya sorulmalı, veri değiştirilmedi.
 - `customer_type` için `T` ve `V` kodlarının anlamı belgede yok. Kodlar olduğu gibi saklanır.
 
 ## Sınırlar
 
-- Taksit sayısı düzeltilince bankanın ilk değeri ambarda kalmaz. Raporda ilk 100 örnek ve toplam sayı vardır, dosyanın kendisi bankadadır.
+- `bank_row` disk alanını büyütür. Çok büyük portföylerde ayrı bir ham veri tablosu ya da dosya deposu daha uygun olur.
 - Sorun listesi her kural için en çok 100 örnek saklar. Toplam sayılar tamdır.
 - Veri ambarı sadece son durumu tutar, çünkü istenen budur. Geçmiş analizi için sürüm tablosu gerekir.
 - İndirilen dosya geçici olarak diske yazılır. Disk alanı gerekir.

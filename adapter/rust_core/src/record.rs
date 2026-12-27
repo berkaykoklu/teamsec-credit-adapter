@@ -48,23 +48,27 @@ impl Lines {
     }
 }
 
-pub struct Columns(FxHashMap<&'static str, usize>);
+pub struct Columns {
+    index: FxHashMap<&'static str, usize>,
+    width: usize,
+}
 
 impl Columns {
     pub fn new(schema: &'static [Field]) -> Self {
-        Self(schema.iter().enumerate().map(|(i, f)| (f.name, i)).collect())
+        let bank_columns = schema.iter().enumerate().filter(|(_, f)| !f.derived);
+        Self { index: bank_columns.map(|(i, f)| (f.name, i)).collect(), width: schema.len() }
     }
 
     /// Returns the values in schema order. Empty text and null become None.
     pub fn parse<'a>(&self, line: &'a [u8]) -> Result<Vec<Option<Cow<'a, str>>>, serde_json::Error> {
         let mut de = serde_json::Deserializer::from_slice(line);
-        let row = RowSeed(&self.0).deserialize(&mut de)?;
+        let row = RowSeed(self).deserialize(&mut de)?;
         de.end()?;
         Ok(row)
     }
 }
 
-struct RowSeed<'s>(&'s FxHashMap<&'static str, usize>);
+struct RowSeed<'s>(&'s Columns);
 
 impl<'de> DeserializeSeed<'de> for RowSeed<'_> {
     type Value = Vec<Option<Cow<'de, str>>>;
@@ -79,9 +83,9 @@ impl<'de> Visitor<'de> for RowSeed<'_> {
         f.write_str("a JSON object")
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut out = vec![None; self.0.len()];
+        let mut out = vec![None; self.0.width];
         while let Some(key) = map.next_key::<Cow<str>>()? {
-            match self.0.get(key.as_ref()) {
+            match self.0.index.get(key.as_ref()) {
                 Some(&i) => out[i] = map.next_value_seed(CellSeed)?,
                 None if key == "_extra" => return Err(de::Error::custom("the row has more values than columns")),
                 None => {

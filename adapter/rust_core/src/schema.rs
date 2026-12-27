@@ -31,13 +31,18 @@ pub struct Field {
     pub name: &'static str,
     pub kind: Kind,
     pub required: bool,
+    /// Calculated by us. A column with this name in the bank file is ignored.
+    pub derived: bool,
 }
 
 const fn req(name: &'static str, kind: Kind) -> Field {
-    Field { name, kind, required: true }
+    Field { name, kind, required: true, derived: false }
 }
 const fn opt(name: &'static str, kind: Kind) -> Field {
-    Field { name, kind, required: false }
+    Field { name, kind, required: false, derived: false }
+}
+const fn fixed(name: &'static str, kind: Kind) -> Field {
+    Field { name, kind, required: true, derived: true }
 }
 
 const COUNT: Kind = Kind::Int { min: 0, max: 600 };
@@ -54,6 +59,9 @@ pub static RETAIL: &[Field] = &[
     req("total_installment_count", COUNT),
     req("outstanding_installment_count", COUNT),
     req("paid_installment_count", COUNT),
+    fixed("fixed_total_installment_count", COUNT),
+    fixed("fixed_outstanding_installment_count", COUNT),
+    fixed("fixed_paid_installment_count", COUNT),
     req("first_payment_date", Kind::Date),
     req("original_loan_amount", Kind::Money),
     req("outstanding_principal_balance", Kind::Money),
@@ -84,6 +92,9 @@ pub static COMMERCIAL: &[Field] = &[
     req("total_installment_count", COUNT),
     req("outstanding_installment_count", COUNT),
     req("paid_installment_count", COUNT),
+    fixed("fixed_total_installment_count", COUNT),
+    fixed("fixed_outstanding_installment_count", COUNT),
+    fixed("fixed_paid_installment_count", COUNT),
     req("first_payment_date", Kind::Date),
     req("original_loan_amount", Kind::Money),
     req("outstanding_principal_balance", Kind::Money),

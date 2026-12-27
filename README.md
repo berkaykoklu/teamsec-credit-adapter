@@ -122,7 +122,7 @@ curl localhost:8000/api/sync/<id> -H "$AUTH"     # durum ve doğrulama hataları
 | `GET /api/summary?loan_type=` | Grafik verisi |
 | `GET /api/category-mappings` | LLM eşleme kaydı |
 
-Sonraki sayfa için cevaptaki `next_after` değerini `after` olarak gönder. Tutarlar JSON'da metindir, böylece kuruş kaybı olmaz.
+Sonraki sayfa için cevaptaki `next_after` değerini `after` olarak gönder. Tutarlar JSON'da metindir, böylece kuruş kaybı olmaz. Her kayıttaki `bank_row`, bankanın gönderdiği satırdır.
 
 ## LLM ile kategori eşleme (bonus)
 
@@ -144,6 +144,6 @@ python scripts/multiply_csv.py retail_credit.csv retail_payment_plan.csv /tmp/bi
 
 | | |
 |---|---|
-| Sync süresi (indirme + doğrulama + yükleme) | 40 sn |
-| Worker'ın en yüksek belleği | 171 MB |
+| Sync süresi (indirme + doğrulama + yükleme) | 55 sn |
+| Worker'ın en yüksek belleği | 164 MB |
 | Banka servisinin en yüksek belleği | 55 MB |

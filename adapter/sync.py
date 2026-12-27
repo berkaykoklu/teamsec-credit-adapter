@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from adapter import llm, warehouse
 from adapter.bank_client import BankClient, BankError
-from adapter.models import SyncIssue, SyncRun
+from adapter.models import DatasetProfile, SyncIssue, SyncRun
 from adapter.tenancy import tenant_scope
 
 log = logging.getLogger(__name__)
@@ -147,10 +147,7 @@ def _finish(run: SyncRun, status: str, message: str) -> None:
 
 
 def loaded_version(tenant_id: str, loan_type: str) -> str | None:
+    """The version that is in the warehouse now."""
     with tenant_scope(tenant_id):
-        return (
-            SyncRun.objects.filter(loan_type=loan_type, status=Status.SUCCEEDED)
-            .order_by("-finished_at")
-            .values_list("source_version", flat=True)
-            .first()
-        )
+        loaded = DatasetProfile.objects.filter(loan_type=loan_type)
+        return loaded.values_list("run__source_version", flat=True).first()

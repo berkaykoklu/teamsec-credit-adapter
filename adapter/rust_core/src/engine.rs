@@ -87,6 +87,9 @@ struct State<'a> {
 impl State<'_> {
     /// Applies the field rules. A bad value gives an error and a null cell.
     fn cell(&mut self, dataset: &'static str, f: &Field, raw: Option<&str>, row: u64, key: &str) -> Cell {
+        if f.derived {
+            return Cell::Null; // filled after the field rules
+        }
         let Some(raw) = raw else {
             if f.required {
                 self.issues.add(Error, "MISSING_REQUIRED", dataset, f.name, row, key, None, None);
@@ -197,7 +200,8 @@ fn whole(raw: &str) -> Option<i64> {
     })
 }
 
-fn write_row(out: &mut impl Write, line: &mut String, cells: &[Cell]) -> io::Result<()> {
+/// Writes the normalised values and, as the last column, the row exactly as the bank sent it.
+fn write_row(out: &mut impl Write, line: &mut String, cells: &[Cell], bank_row: &[u8]) -> io::Result<()> {
     use std::fmt::Write as _;
     line.clear();
     for (i, c) in cells.iter().enumerate() {
@@ -219,8 +223,17 @@ fn write_row(out: &mut impl Write, line: &mut String, cells: &[Cell]) -> io::Res
             Cell::Int(n) => write!(line, "{n}").expect("write to a string"),
         }
     }
-    line.push('\n');
-    out.write_all(line.as_bytes())
+    line.push('\t');
+    out.write_all(line.as_bytes())?;
+    // One JSON object without line breaks. Only the backslash is special in a COPY file,
+    // because JSON itself does not allow a raw tab or line break in a text.
+    let mut parts = bank_row.trim_ascii().split(|&b| b == b'\\');
+    out.write_all(parts.next().unwrap_or_default())?;
+    for p in parts {
+        out.write_all(b"\\\\")?;
+        out.write_all(p)?;
+    }
+    out.write_all(b"\n")
 }
 
 fn profile_row(p: &mut Profile, schema: &[Field], cells: &[Cell]) {
@@ -235,6 +248,16 @@ fn profile_row(p: &mut Profile, schema: &[Field], cells: &[Cell]) {
             Cell::Int(n) => p.number(i, *n as f64),
         }
     }
+}
+
+/// Checks the row and splits it into fields.
+fn parse_row<'a>(cols: &Columns, line: &'a [u8]) -> Result<Vec<Option<Cow<'a, str>>>, String> {
+    // A tab between two JSON values is legal, but it is the column separator of a COPY file.
+    // PostgreSQL cannot store the NUL character.
+    if line.contains(&b'\t') || line.windows(6).any(|w| w == b"\\u0000") {
+        return Err("the row has a tab or a NUL character".into());
+    }
+    cols.parse(line).map_err(|e| e.to_string())
 }
 
 fn text<'r>(row: &'r [Option<Cow<str>>], i: usize) -> Option<&'r str> {
@@ -326,10 +349,10 @@ fn load_payments(o: &Options, loans: &FxHashMap<Box<str>, u32>, plans: &mut [Pla
     let mut buf = String::new();
     let mut lines = Lines::open(o.payments_in)?;
     while let Some((n, line)) = lines.next_line()? {
-        let row = match cols.parse(line) {
+        let row = match parse_row(&cols, line) {
             Ok(r) => r,
             Err(e) => {
-                st.issues.add(Error, "INVALID_ROW", PAYMENTS, "", n, "", Some(&e.to_string()), None);
+                st.issues.add(Error, "INVALID_ROW", PAYMENTS, "", n, "", Some(&e), None);
                 continue;
             }
         };
@@ -366,7 +389,7 @@ fn load_payments(o: &Options, loans: &FxHashMap<Box<str>, u32>, plans: &mut [Pla
             st.issues.add(Warning, "OPEN_WITH_PAYMENT_DATE", PAYMENTS, "actual_payment_date", n, &key, text(&row, paid_on), None);
         }
         profile_row(&mut profile, PAYMENT, &cells);
-        write_row(&mut out, &mut buf, &cells)?;
+        write_row(&mut out, &mut buf, &cells, line)?;
     }
     out.flush()?;
     Ok((lines.row, profile.finish()))
@@ -377,6 +400,7 @@ fn load_credits(o: &Options, schema: &'static [Field], loans: &FxHashMap<Box<str
     let cols = Columns::new(schema);
     let at = |n| index_of(schema, n);
     let (total, open, paid) = (at("total_installment_count"), at("outstanding_installment_count"), at("paid_installment_count"));
+    let fixed = [at("fixed_total_installment_count"), at("fixed_outstanding_installment_count"), at("fixed_paid_installment_count")];
     let (start, first, maturity, closing) = (at("loan_start_date"), at("first_payment_date"), at("final_maturity_date"), at("loan_closing_date"));
     let (original, balance, status) = (at("original_loan_amount"), at("outstanding_principal_balance"), at("loan_status_code"));
     let mut seen = vec![false; loans.len()];
@@ -385,10 +409,10 @@ fn load_credits(o: &Options, schema: &'static [Field], loans: &FxHashMap<Box<str
     let mut buf = String::new();
     let mut lines = Lines::open(o.credits_in)?;
     while let Some((n, line)) = lines.next_line()? {
-        let row = match cols.parse(line) {
+        let row = match parse_row(&cols, line) {
             Ok(r) => r,
             Err(e) => {
-                st.issues.add(Error, "INVALID_ROW", CREDITS, "", n, "", Some(&e.to_string()), None);
+                st.issues.add(Error, "INVALID_ROW", CREDITS, "", n, "", Some(&e), None);
                 continue;
             }
         };
@@ -422,6 +446,10 @@ fn load_credits(o: &Options, schema: &'static [Field], loans: &FxHashMap<Box<str
             st.issues.add(Warning, "CLOSED_WITHOUT_DATE", CREDITS, "loan_closing_date", n, &key, None, None);
         }
 
+        // The bank columns are never changed. The fixed columns start with the bank values.
+        for (to, from) in fixed.into_iter().zip([total, open, paid]) {
+            cells[to] = cells[from].clone();
+        }
         match plan {
             Some(p) if p.rows == 0 => {
                 st.issues.add(Warning, "NO_PAYMENT_PLAN", CREDITS, "loan_account_number", n, &key, Some(&key), None);
@@ -433,10 +461,10 @@ fn load_credits(o: &Options, schema: &'static [Field], loans: &FxHashMap<Box<str
                 if have.iter().all(Option::is_some) && have != want.map(Some) {
                     let show = |v: [i64; 3]| format!("total={} open={} paid={}", v[0], v[1], v[2]);
                     let old = show(have.map(|v| v.unwrap_or_default()));
-                    st.issues.add(Corrected, "INSTALLMENT_COUNT_FROM_PLAN", CREDITS, "total_installment_count", n, &key, Some(&old), Some(show(want)));
-                    for (i, v) in [total, open, paid].into_iter().zip(want) {
-                        cells[i] = Cell::Int(v);
-                    }
+                    st.issues.add(Corrected, "INSTALLMENT_COUNT_FROM_PLAN", CREDITS, "fixed_total_installment_count", n, &key, Some(&old), Some(show(want)));
+                }
+                for (i, v) in fixed.into_iter().zip(want) {
+                    cells[i] = Cell::Int(v);
                 }
                 for (i, due, rule) in [(first, p.first_due, "FIRST_PAYMENT_NOT_IN_PLAN"), (maturity, p.last_due, "MATURITY_NOT_IN_PLAN")] {
                     if cells[i].date().is_some_and(|d| d != due) {
@@ -447,7 +475,7 @@ fn load_credits(o: &Options, schema: &'static [Field], loans: &FxHashMap<Box<str
             _ => {}
         }
         profile_row(&mut profile, schema, &cells);
-        write_row(&mut out, &mut buf, &cells)?;
+        write_row(&mut out, &mut buf, &cells, line)?;
     }
     out.flush()?;
     Ok(profile.finish())
@@ -519,7 +547,7 @@ mod tests {
     fn clean_data_has_no_issues() {
         let (r, out) = check(&[credit("L1", &[])], &plan("L1"), &[]);
         assert_eq!(rules(&r), Vec::<&str>::new());
-        assert!(out.starts_with("L1\tC1\tI\tACTIVE\t0\t2025-03-01\t2\t1\t1\t2025-02-01\t1000\t500\t0.50\t"), "{out}");
+        assert!(out.starts_with("L1\tC1\tI\tACTIVE\t0\t2025-03-01\t2\t1\t1\t2\t1\t1\t2025-02-01\t1000\t500\t0.50\t"), "{out}");
     }
 
     #[test]
@@ -545,7 +573,26 @@ mod tests {
         assert_eq!(rules(&r), ["INSTALLMENT_COUNT_FROM_PLAN"]);
         assert_eq!(r["error_count"], 0);
         assert_eq!(r["samples"][0]["raw"], "total=0 open=1 paid=1");
-        assert!(out.contains("\t2\t1\t1\t"));
+        // The bank value (0) stays. The fixed columns follow it.
+        assert!(out.contains("\t0\t1\t1\t2\t1\t1\t"), "{out}");
+    }
+
+    #[test]
+    fn bank_row_is_kept_as_it_was_sent() {
+        let row = credit("L1", &[("nominal_interest_rate", "%18,5"), ("customer_id", "a\\b\"c"), ("fixed_paid_installment_count", "77"), ("extra", "x")]);
+        let (r, out) = check(&[row.clone()], &plan("L1"), &[]);
+        assert_eq!(r["error_count"], 0);
+        let last = out.trim_end().rsplit('\t').next().unwrap().replace("\\\\", "\\");
+        assert_eq!(last, row);
+        assert!(out.contains("\t2\t1\t1\t2\t1\t1\t"), "a fixed column in the bank file is ignored: {out}");
+    }
+
+    #[test]
+    fn row_that_cannot_be_stored_is_an_error() {
+        for bad in ["{\"a\":\t1}", "{\"a\":\"\\u0000\"}"] {
+            let (r, _) = check(&[credit("L1", &[]), bad.into()], &plan("L1"), &[]);
+            assert!(rules(&r).contains(&"INVALID_ROW"), "{bad}");
+        }
     }
 
     #[test]
@@ -553,7 +600,7 @@ mod tests {
         // Installment 1 is missing, so the plan cannot prove that the total is wrong.
         let (r, out) = check(&[credit("L1", &[])], &[payment("L1", 2, &[])], &[]);
         assert_eq!(rules(&r), Vec::<&str>::new());
-        assert!(out.contains("\t2\t1\t1\t"));
+        assert!(out.contains("\t2\t1\t1\t2\t1\t1\t"));
     }
 
     #[test]

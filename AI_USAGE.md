@@ -22,6 +22,7 @@ Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 | Sorun | Nasıl fark edildi | Çözüm |
 |---|---|---|
 | İlk öneri düz bir ortak tabloydu. Yük altında bir bankanın yüklemesi diğerlerinin tablosunu da büyütürdü | Berkay yükü sordu | Bankaya ve kredi tipine göre partition |
+| Düzeltme, bankanın ilk değerini siliyordu | Berkay'ın kararı: banka verisi mutlaka saklanmalı | `fixed_` sütunları ve `bank_row` |
 | Yanlış şifre 401 yerine 403 dönüyordu | Otomatik test | `TokenView` düzeltildi |
 | AI, taksit süresini takvim ayı sayarak hesapladı ve kredilerin %3'ünde kredi dosyasını haklı gösterdi. `LOAN_004692` planında Temmuz ayında iki taksit var, yöntem yanlıştı | Berkay ham satırları istedi, örnek satırlarda görüldü | Gün farkıyla yeniden hesaplandı: oran %1,3 |
 | LLM filtresi iki kelimelik bir müşteri adını kategori sanabiliyordu. Kayık bir satırda ad dış servise giderdi | Claude, kendi kodunu ikinci kez incelerken | Dosyada başka hata varsa model çağrılmaz, testi eklendi |
@@ -31,6 +32,12 @@ Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 AI, taksit sayılarını ödeme planından düzelten kuralı yazdı ve bunun iddialı bir karar olduğunu belirtti. Berkay kabul etmeden önce örnek ve ham satır istedi. Berkay'ın değerlendirmesi:
 
 > Kredi dosyası kendi içinde bile tutarsız duruyor. İlk ödeme ve vade tarihleri ise ödeme planıyla örtüşüyor. Ay hesabı yapınca da ödeme planı doğru görünüyor. Sonuç olarak krediler eşleştiği takdirde ödeme planını doğru kabul edebiliriz, ancak bunu raporda belirtelim.
+
+AI'ın ilk kodu bankanın taksit sayısını düzeltilmiş sayıyla değiştiriyordu ve ilk değer ambarda kalmıyordu. Berkay bunu kabul etmedi:
+
+> Veride bulunan bankanın satırları ve değerleri mutlaka saklanmalı. Bizden istenen görevi fixed, normalized vb. bir isimle bir sütun oluşturarak tamamlayalım.
+
+Sonuç: `fixed_` sütunları ve bankanın satırını olduğu gibi tutan `bank_row` eklendi (migration `0003`).
 
 Sayılar ve sınırlar: [Architecture.md](Architecture.md), "Taksit sayılarında ödeme planı esas alınır".
 

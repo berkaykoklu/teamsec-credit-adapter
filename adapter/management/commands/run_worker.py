@@ -53,8 +53,10 @@ class Poller:
             return False
         if last.status == SyncRun.Status.FAILED:
             return last.finished_at < timezone.now() - RETRY_AFTER
-        # A rejected version is not tried again. The bank must send a new file.
-        return last.source_version != version
+        if last.status == SyncRun.Status.REJECTED:
+            # A rejected version is not tried again. The bank must send a new file.
+            return last.source_version != version
+        return sync.loaded_version(tenant_id, loan_type) != version
 
 
 class Command(BaseCommand):

@@ -31,7 +31,9 @@ def test_different_notations_give_equal_data(api):
         },
     )
     assert run["status"] == "SUCCEEDED"
-    assert api.loans()[0] == first
+    second = api.loans()[0]
+    assert second.pop("bank_row") != first.pop("bank_row")
+    assert second == first
     assert first["loan_start_date"] == "2024-01-15"
     assert float(first["nominal_interest_rate"]) == 0.185
     assert first["loan_status_code"] == "CLOSED"
@@ -49,7 +51,18 @@ def test_correction_is_in_the_warehouse_and_in_the_report(api):
     run = api.load(1, credit={"total_installment_count": "0"})
     assert (run["status"], run["corrected_count"]) == ("SUCCEEDED", 1)
     assert run["issues"][0]["corrected_value"] == "total=2 open=1 paid=1"
-    assert api.loans()[0]["total_installment_count"] == 2
+    loan = api.loans()[0]
+    assert loan["total_installment_count"] == 0  # the bank value
+    assert loan["fixed_total_installment_count"] == 2
+
+
+def test_bank_values_are_kept_for_every_row(api):
+    sent = {"loan_start_date": "15.01.2024", "nominal_interest_rate": "%18,5", "loan_status_code": "Kapalı"}
+    api.load(2, credit=sent)
+    loan = api.loans()[0]
+    assert (loan["loan_start_date"], loan["loan_status_code"]) == ("2024-01-15", "CLOSED")
+    assert {k: loan["bank_row"][k] for k in sent} == sent
+    assert api.loans(dataset="payments")[0]["bank_row"]["actual_payment_date"] == "20250201"
 
 
 def test_same_version_is_skipped_and_force_loads_again(api):
@@ -182,6 +195,17 @@ def test_poller_does_not_repeat_a_rejected_version(api):
     poller = Poller()
     poller.check("BANK001", "RETAIL")
     assert not poller.check("BANK001", "RETAIL")
+
+
+def test_poller_loads_again_when_the_warehouse_is_empty(api):
+    """A migration can empty the warehouse. The bank version is the same, but the data is not there."""
+    api.load(5)
+    with connections["owner"].cursor() as cur:
+        cur.execute("TRUNCATE warehouse.credit, warehouse.payment, adapter_datasetprofile")
+    poller = Poller()
+    poller.check("BANK001", "RETAIL")
+    assert poller.check("BANK001", "RETAIL")
+    assert sync.run_next("BANK001", "RETAIL").status == "SUCCEEDED"
 
 
 def test_poller_repeats_a_technical_error_later(api):

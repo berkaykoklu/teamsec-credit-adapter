@@ -220,7 +220,7 @@ const views = {
     const q = new URLSearchParams({ loan_type: state.type, dataset, limit: 50, after: trail.at(-1), loan_account_number: loan });
     const d = await api(`data?${q}`);
     const go = (...a) => open("data", ...a);
-    const names = d.items.length ? Object.keys(d.items[0]) : [];
+    const names = d.items.length ? Object.keys(d.items[0]).filter((n) => n !== "bank_row") : [];
     const numeric = /amount|balance|component|remaining|rate$|count$|number$|probability|past_due|rating$/;
     const show = (n, v) => (v === null ? "" : typeof v === "boolean" ? (v ? "Evet" : "Hayır")
       : /_rate$|probability/.test(n) ? pct.format(v) : /amount|balance|component|remaining/.test(n) ? dec.format(v) : String(v));
@@ -234,7 +234,9 @@ const views = {
         d.items.length ? table(names.map((n) => [n, (r) => show(n, r[n]), numeric.test(n) && n !== "loan_account_number" ? "num" : ""]), d.items) : el("p", "Kayıt bulunamadı."),
         el("div.row",
           el("button", { disabled: trail.length < 2, onclick: () => go(dataset, trail.slice(0, -1), loan) }, "Önceki"),
-          el("button", { disabled: !d.next_after, onclick: () => go(dataset, [...trail, d.next_after], loan) }, "Sonraki")))];
+          el("button", { disabled: !d.next_after, onclick: () => go(dataset, [...trail, d.next_after], loan) }, "Sonraki"))),
+      loan && dataset === "credits" && d.items.length ? panel("Bankanın değeri ve bizim değerimiz", "Bankanın gönderdiği satır değiştirilmeden saklanır. fixed_ ile başlayan alanları biz hesaplarız.",
+        table([["Alan", (n) => n], ["Bankanın gönderdiği", (n) => (n.startsWith("fixed_") ? "" : d.items[0].bank_row[n] || "(boş)")], ["Veri ambarında", (n) => show(n, d.items[0][n])]], names)) : null];
   },
 
   async profile() {

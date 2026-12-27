@@ -1,5 +1,6 @@
 """Atomic replacement and reading of the warehouse data."""
 
+import json
 from pathlib import Path
 
 import credit_core
@@ -18,7 +19,8 @@ class LoadError(Exception):
 
 
 def columns(loan_type: str, dataset: str) -> list[str]:
-    return credit_core.columns("PAYMENT" if dataset == "payments" else loan_type)
+    """`bank_row` is the row as the bank sent it. The other columns are normalised."""
+    return [*credit_core.columns("PAYMENT" if dataset == "payments" else loan_type), "bank_row"]
 
 
 def replace(run: SyncRun, files: dict[str, Path], report: dict) -> None:
@@ -102,7 +104,10 @@ def read_page(
     )
     with tenant_scope(tenant_id) as cur:
         cur.execute(query, [*params, limit])
-        return _dicts(cur)
+        rows = _dicts(cur)
+    for row in rows:
+        row["bank_row"] = json.loads(row["bank_row"])  # Django returns jsonb as text for plain SQL
+    return rows
 
 
 def summary(tenant_id: str, loan_type: str) -> dict:
