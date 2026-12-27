@@ -134,7 +134,7 @@ BANK_RATE_UNITS=BANK001=percent,BANK002=fraction
 
 ## LLM ile kategori eşleme (bonus)
 
-`ANTHROPIC_API_KEY` boşsa kapalıdır. Kural tablosunda olmayan durum değerleri ("KPL", "Kapandı") için çalışır.
+`ANTHROPIC_API_KEY` ve `OPENAI_API_KEY` boşsa kapalıdır. İkisi de doluysa Anthropic kullanılır. Kural tablosunda olmayan durum değerleri ("KPL", "Kapandı") için çalışır.
 
 - **Neden sadece kategori değeri gönderiliyor?** Kredi ve müşteri verisi banka sırrıdır ve eşleme için gerekmez. İstekte sadece bu kelime vardır.
 - Müşteri adı yanlışlıkla durum sütununa düşebilir. Bu yüzden değer ancak şu üç şartla gönderilir:

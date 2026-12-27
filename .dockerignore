@@ -6,3 +6,4 @@ staticfiles
 **/target
 **/__pycache__
 **/*_masked.csv
+dont_push

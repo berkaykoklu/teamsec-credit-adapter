@@ -27,6 +27,7 @@ os.environ |= {
     "BANK_DATA_DIR": _bank_dir.name,
     "BANK_URL": f"http://127.0.0.1:{_port}",
     "ANTHROPIC_API_KEY": "",
+    "OPENAI_API_KEY": "",
     "LOGIN_RATE": "1000/min",
     "DJANGO_ALLOWED_HOSTS": "testserver",
     "DJANGO_SETTINGS_MODULE": "config.settings",

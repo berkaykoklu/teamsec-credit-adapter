@@ -5,21 +5,21 @@
 | Araç | İş |
 |---|---|
 | Claude (Opus 5.6, claude.ai) | Veri analizi, tasarım seçenekleri, kodun, testlerin ve bu dokümanların yazılması |
+| Claude Code (Opus 5.6) | Yerel kurulum, tarayıcı testi, OpenAI desteği ve testleri, bu rapordaki prompt özetlerinin düzenlenmesi |
 | Ayrı bir Claude ajanı (Opus 5.6) | Tarafsız PR incelemesi. Kodu yazan sohbeti görmedi, sadece case dokümanını, kodu ve veriyi aldı |
 
 Kodun ilk halini Claude yazdı. Kararları karşılıklı konuşarak verdik.
 
 ## Önemli prompt'lar
 
-1. **Başlangıç:** "Evet bir private repo başlat benim githubda ve brainstorming yapalım birlikte."
-   Claude kod yazmadan önce 5 karar için iki seçenek ve bir öneri sundu.
-2. **Yük sorusu:** "Ortak tablo olursa database'de çok yüklü işlemlerde yavaşlık olmaz mı? Ayrı şema daha mantıklı değil mi, bana pros cons sıralar mısın?"
-   Sonuç: tasarıma bankaya göre partition eklendi.
-3. **Tenant kimliği:** "İzolasyon endpoint'te tenant id ile sağlandığı takdirde başka bankaların verilerini göremezler, zaten tenant id bir parametre olmaz."
-   Sonuç: banka kimliği token'dan gelir. Case'deki `tenant_id` parametresi sadece karşılaştırılır.
+Aşağıdaki metinler, konuşmadaki isteklerin düzenlenmiş özetidir. Birebir alıntı değildir.
 
-4. **Tarafsız inceleme:** "Bir tarafsız agent başlat ve PR review yaptırt."
-   Sonuç: birleştirmeden önce 7 önemli hata bulundu ve düzeltildi.
+| Konu | İstek | Sonuç |
+|---|---|---|
+| Tasarım kararları | Private bir repo aç. Kod yazmadan önce temel tasarım kararlarını birlikte değerlendirelim. | Claude 5 karar için ikişer seçenek ve birer öneri sundu |
+| Yük ve ölçek | Ortak tablo, yoğun işlem altında yavaşlar mı? Banka başına ayrı şema ile artılarını ve eksilerini karşılaştır. | Tasarıma bankaya göre partition eklendi |
+| Tenant kimliği | Banka kimliği istek parametresinden alınmamalı. İzolasyonu endpoint seviyesinde sağla. | Kimlik token'dan gelir. Case'deki `tenant_id` parametresi sadece karşılaştırılır |
+| Tarafsız inceleme | Kodu yazan konuşmadan bağımsız bir ajan başlat ve PR incelemesi yaptır. | Birleştirmeden önce 7 önemli hata bulundu ve düzeltildi |
 
 ## AI'ın yanlış, eksik veya riskli önerileri
 
@@ -69,6 +69,7 @@ Sayılar ve sınırlar: [Architecture.md](Architecture.md), "Taksit sayılarınd
 - **Büyük dosya:** 209 MB ile süre ve bellek ölçüldü.
 - **Kodu bilerek bozma:** Kurallar teker teker kapatıldı, testlerin bunu yakaladığı görüldü.
 - **Tarayıcı:** Yükleme, hatalı dosya ve eski verinin korunması arayüzden denendi.
+- **LLM:** Sentetik dosyadaki `Kapandı` ve `Takipte` değerleri gerçek OpenAI anahtarıyla eşlendi (`CLOSED`, `DEFAULTED`).
 
 ## Berkay'ın doldurması gereken kısım
 

@@ -82,10 +82,55 @@ class AnthropicClassifier:
         return next(b["input"]["code"] for b in r.json()["content"] if b["type"] == "tool_use")
 
 
+class OpenAIClassifier:
+    def __init__(self, api_key: str, model: str):
+        self.name = model
+        self._http = httpx.Client(
+            base_url="https://api.openai.com",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=15,
+        )
+
+    def classify(self, value: str) -> str:
+        r = self._http.post(
+            "/v1/responses",
+            json={
+                "model": self.name,
+                "store": False,  # by default OpenAI keeps the request and the answer
+                "max_output_tokens": 100,
+                "reasoning": {"effort": "none"},
+                "input": [
+                    {"role": "system", "content": PROMPT},
+                    {"role": "user", "content": json.dumps({"value": value}, ensure_ascii=False)},
+                ],
+                "text": {
+                    "format": {
+                        "type": "json_schema",
+                        "name": "set_code",
+                        "strict": True,
+                        "schema": {
+                            "type": "object",
+                            "properties": {"code": {"type": "string", "enum": [*CODES, UNSURE]}},
+                            "required": ["code"],
+                            "additionalProperties": False,
+                        },
+                    }
+                },
+            },
+        )
+        r.raise_for_status()
+        part = next(c for o in r.json()["output"] if o["type"] == "message" for c in o["content"])
+        if part["type"] == "refusal":
+            return UNSURE  # stored, so the worker does not ask again
+        return json.loads(part["text"])["code"]  # an incomplete answer is not valid JSON and raises
+
+
 def default_classifier() -> Classifier | None:
-    if not settings.ANTHROPIC_API_KEY:
-        return None
-    return AnthropicClassifier(settings.ANTHROPIC_API_KEY, settings.LLM_MODEL)
+    if settings.ANTHROPIC_API_KEY:
+        return AnthropicClassifier(settings.ANTHROPIC_API_KEY, settings.LLM_MODEL)
+    if settings.OPENAI_API_KEY:
+        return OpenAIClassifier(settings.OPENAI_API_KEY, settings.LLM_MODEL)
+    return None
 
 
 def is_safe_to_ask(report: dict) -> bool:

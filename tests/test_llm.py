@@ -2,13 +2,24 @@
 
 import itertools
 import json
+import os
+import subprocess
+import sys
 from datetime import timedelta
 
 import httpx
 import pytest
+from django.test import override_settings
 from django.utils import timezone
 
-from adapter.llm import SAFE_VALUE, AnthropicClassifier
+from adapter.llm import (
+    SAFE_VALUE,
+    AnthropicClassifier,
+    ModelNotAvailable,
+    OpenAIClassifier,
+    default_classifier,
+    resolve,
+)
 from adapter.management.commands.run_worker import Poller
 from adapter.models import SyncRun
 from adapter.tenancy import tenant_scope
@@ -158,3 +169,65 @@ def test_request_contains_only_the_category_value(monkeypatch):
     c._http = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://example.invalid")
     assert c.classify("Kapandı") == "CLOSED"
     assert sent[0]["messages"] == [{"role": "user", "content": '{"value": "Kapandı"}'}]
+
+
+def openai(output, sent=None):
+    def handler(request):
+        if sent is not None:
+            sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"output": [{"type": "reasoning"}, *output]})
+
+    c = OpenAIClassifier("key", "model")
+    c._http = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://example.invalid")
+    return c
+
+
+def test_openai_request_contains_only_the_category_value():
+    sent = []
+    answer = {"type": "message", "content": [{"type": "output_text", "text": '{"code": "CLOSED"}'}]}
+    assert openai([answer], sent).classify("Kapandı") == "CLOSED"
+    assert sent[0]["input"][1:] == [{"role": "user", "content": '{"value": "Kapandı"}'}]
+    assert sent[0]["store"] is False
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        [],
+        [{"type": "message", "content": [{"type": "output_text", "text": '{"code": "CLO'}]}],
+    ],
+)
+def test_openai_answer_without_a_code_is_not_stored(api, output):
+    with pytest.raises(ModelNotAvailable):
+        resolve("BANK001", {"KPL": 3}, openai(output))
+    assert api.get("category-mappings").json()["items"] == []
+
+
+def test_openai_refusal_is_stored(api):
+    refusal = {"type": "message", "content": [{"type": "refusal", "refusal": "no"}]}
+    assert not resolve("BANK001", {"KPL": 3}, openai([refusal]))
+    assert api.get("category-mappings").json()["items"][0]["status"] == "REJECTED"
+
+
+@pytest.mark.parametrize(
+    ("anthropic", "openai_key", "expected"),
+    [("a", "", AnthropicClassifier), ("", "o", OpenAIClassifier), ("a", "o", AnthropicClassifier), ("", "", None)],
+)
+def test_provider_comes_from_the_key(anthropic, openai_key, expected):
+    with override_settings(ANTHROPIC_API_KEY=anthropic, OPENAI_API_KEY=openai_key):
+        model = default_classifier()
+    assert (type(model) if model else None) is expected
+
+
+@pytest.mark.parametrize(
+    ("keys", "model"),
+    [
+        ({"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o"}, "claude-haiku-5-5"),
+        ({"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "o"}, "gpt-6-luna"),
+        ({"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "o", "LLM_MODEL": "other"}, "other"),
+    ],
+)
+def test_default_model_fits_the_provider(keys, model):
+    code = "from config import settings; print(settings.LLM_MODEL)"
+    env = os.environ | {"LLM_MODEL": ""} | keys
+    assert subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip() == model

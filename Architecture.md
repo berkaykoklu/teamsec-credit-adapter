@@ -145,4 +145,4 @@ Celery ve Redis eklemedik. İş sayısı az, sıra tablosu yeterli. Aynı banka 
 - Tutarlar arası mantık kontrolü sınırlıdır. Örneğin taksit tutarı ile bileşenlerinin toplamı karşılaştırılmaz, çünkü maskeli veride bu toplam çoğu satırda tutmaz.
 - Kabul edilen yanlış bir LLM eşlemesi için arayüzde silme ekranı yoktur, kayıt veritabanından silinir.
 - Şifre deneme sınırı her web süreci için ayrı sayılır.
-- LLM bağlantısı sahte servisle test edildi. Gerçek API anahtarıyla henüz denenmedi.
+- LLM bağlantısı gerçek anahtarla sadece OpenAI (`gpt-6-luna`) ile denendi. Anthropic bağlantısı sahte servisle test edildi.

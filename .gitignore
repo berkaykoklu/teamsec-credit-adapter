@@ -11,3 +11,4 @@ staticfiles/
 node_modules/
 # Bank data never goes into the repository.
 *_masked.csv
+dont_push/

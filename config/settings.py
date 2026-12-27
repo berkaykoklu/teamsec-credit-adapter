@@ -80,8 +80,10 @@ WORK_DIR = env("WORK_DIR", "") or None
 ISSUE_SAMPLE_CAP = int(env("ISSUE_SAMPLE_CAP", "100"))
 
 # Optional LLM mapping. Without a key the feature is off and unknown values stay UNKNOWN.
+# If both keys are set, Anthropic is used.
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", "")
-LLM_MODEL = env("LLM_MODEL", "claude-haiku-5-5")
+OPENAI_API_KEY = env("OPENAI_API_KEY", "")
+LLM_MODEL = env("LLM_MODEL", "") or ("claude-haiku-5-5" if ANTHROPIC_API_KEY else "gpt-6-luna")
 LLM_MAX_VALUES_PER_RUN = 20
 
 STATIC_URL = "static/"
