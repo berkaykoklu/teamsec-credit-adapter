@@ -1,7 +1,9 @@
 import json
+import re
 import socket
 import threading
 from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import psycopg
@@ -523,3 +525,44 @@ def test_turkish_windows_file(api):
     api.upload("RETAIL", "payments", data.payments(1))
     assert api.sync()["status"] == "SUCCEEDED"
     assert api.loans()[0]["customer_id"] == "Şişli"
+
+
+def test_examples_show_the_rows_of_the_bank_file(api):
+    api.load(2)
+    run = api.load(2, credit={"outstanding_principal_balance": "1500", "first_payment_date": "20250202"})
+    assert run["status"] == "SUCCEEDED"
+    balance = next(e for e in run["examples"] if e["rule"] == "BALANCE_ABOVE_ORIGINAL")
+    assert [(r["dataset"], r["line"]) for r in balance["rows"]] == [("credits", 2)]
+    assert balance["rows"][0]["values"]["original_loan_amount"] == "1000"
+    first = next(e for e in run["examples"] if e["rule"] == "FIRST_PAYMENT_NOT_IN_PLAN")
+    assert [r["dataset"] for r in first["rows"]] == ["credits", "payments", "payments"]
+    assert "examples" not in api.get("sync").json()["items"][0]  # the list stays small
+
+
+def test_rejected_file_has_examples(api):
+    run = api.load(2, credit={"loan_start_date": "20251345"})
+    assert run["status"] == "REJECTED"
+    assert run["examples"][0]["rows"][0]["values"]["loan_start_date"] == "20251345"
+
+
+def test_example_has_the_line_of_the_csv(api):
+    """A blank line and a line break in a value move the rows in the file."""
+    lines = data.credits(3, customer_district_code="x").decode().splitlines()
+    lines[1] = lines[1].replace(";x;", ';"a b";')
+    lines[2] = lines[2].replace(";x;", ';"a\nb";')
+    lines[3] = lines[3].replace("20250101", "20251345")
+    body = "\n".join([lines[0], "", *lines[1:]])
+    api.upload("RETAIL", "credits", body.encode())
+    api.upload("RETAIL", "payments", data.payments(3))
+    example = next(e for e in api.sync()["examples"] if e["rule"] == "INVALID_DATE")
+    line = example["rows"][0]["line"]
+    assert "20251345" in body.split("\n")[line - 1]
+
+
+def test_every_rule_has_a_label_and_an_explanation():
+    root = Path(__file__).parent.parent
+    engine = (root / "adapter/rust_core/src/engine.rs").read_text().split("mod tests")[0]
+    rules = set(re.findall(r'"([A-Z]+(?:_[A-Z]+)+)"', engine)) | {"ROUNDED"}
+    app, explained = ((root / "api/static" / f).read_text() for f in ("app.js", "rules.js"))
+    assert len(rules) > 25
+    assert {r for r in rules if f"{r}: " not in app or f"{r}: {{" not in explained} == set()

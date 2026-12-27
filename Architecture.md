@@ -138,6 +138,7 @@ Celery ve Redis eklemedik. İş sayısı az, sıra tablosu yeterli. Aynı banka 
 
 - `bank_row` disk alanını büyütür. Çok büyük portföylerde ayrı bir ham veri tablosu ya da dosya deposu daha uygun olur.
 - Sorun listesi her kural için en çok 100 örnek saklar. Toplam sayılar tamdır.
+- Doğrulama ekranı her kural için en çok 3 örneği, bankanın dosyasındaki ham satırlarla gösterir. Bu satırlar `sync_run.examples` alanında durur ve RLS ile korunur. Reddedilen dosyanın örnekleri de saklanır.
 - Veri ambarı sadece son durumu tutar, çünkü istenen budur. Geçmiş analizi için sürüm tablosu gerekir.
 - İndirilen dosya geçici olarak diske yazılır. Disk alanı gerekir.
 - Banka servisi tek süreç çalışır. Bu bir simülasyondur.

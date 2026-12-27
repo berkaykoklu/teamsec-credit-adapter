@@ -62,5 +62,29 @@ summary { cursor: pointer; color: var(--muted); }
 .row label { display: grid; gap: 4px; }
 .status { font-weight: 600; white-space: nowrap; }
 .status.good { color: var(--good); } .status.bad { color: var(--bad); } .status.warn { color: var(--warn); }
+.legend { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 14px; }
+.key { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; border-radius: 3px; }
+.key + .key, .legend .key.compare { margin-left: 10px; }
+.rule > p { max-width: 75ch; }
+.rule-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 6px; }
+.rule-head h2 { margin: 0; }
+.rule-head .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.example { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.say { font-weight: 600; }
+.sheet { margin: 12px 0 0; }
+.sheet figcaption { color: var(--muted); font-size: 13px; }
+.sheet figcaption strong { color: var(--ink); }
+.sheet .scroll { margin-top: 4px; border: 1px solid var(--line); border-radius: 6px; width: fit-content; max-width: 100%; }
+.sheet .scroll.short { overflow: auto; max-height: 300px; }
+.sheet table { width: auto; }
+.sheet th, .sheet td { border-right: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.sheet thead th { background: var(--bg); color: var(--ink); z-index: 1; }
+.sheet thead code { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+.sheet .line { background: var(--bg); color: var(--muted); font-weight: 400; text-align: right; position: static; }
+.sheet pre { margin: 4px 0 0; padding: 10px; background: var(--bg); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+td.bad, .key.bad { background: #fbe4e2; box-shadow: inset 0 0 0 2px var(--bad); }
+td.bad { font-weight: 700; }
+td.compare, .key.compare { background: #e4effb; box-shadow: inset 0 0 0 2px #257de0; }
+.pager { align-items: center; margin-top: 12px; }
 progress { width: 100%; accent-color: var(--accent); }
 @media (max-width: 600px) { main { padding: 14px; } header { padding: 12px 14px; } nav { padding: 0 4px; } .figures dd { font-size: 18px; } }

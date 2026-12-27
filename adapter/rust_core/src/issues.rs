@@ -24,6 +24,9 @@ pub struct Issue {
     pub key: String,
     pub raw: Option<String>,
     pub corrected: Option<String>,
+    /// Example rows of an issue that belongs to the whole file (row 0).
+    #[serde(skip)]
+    pub pins: Vec<u64>,
 }
 
 type Group = (Severity, &'static str, &'static str, &'static str);
@@ -36,8 +39,9 @@ pub struct Issues {
     pub errors: u64,
 }
 
-fn short(s: &str) -> String {
-    s.chars().take(200).collect()
+pub fn short(s: &str) -> String {
+    // PostgreSQL cannot store NUL.
+    s.chars().filter(|c| *c != '\0').take(200).collect()
 }
 
 impl Issues {
@@ -65,8 +69,15 @@ impl Issues {
         if *n <= self.cap {
             self.samples.push(Issue {
                 severity, rule, dataset, field, row,
-                key: short(key), raw: raw.map(short), corrected,
+                key: short(key), raw: raw.map(short), corrected, pins: Vec::new(),
             });
+        }
+    }
+
+    /// Adds example rows to the last sample, if it is the sample of this rule.
+    pub fn pin(&mut self, rule: &str, rows: Vec<u64>) {
+        if let Some(i) = self.samples.last_mut().filter(|i| i.rule == rule) {
+            i.pins = rows;
         }
     }
 

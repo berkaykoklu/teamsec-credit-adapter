@@ -266,15 +266,21 @@ def to_json(source, info: dict, ndjson: bool):
         encode = json.encoder.encode_basestring_ascii
         parts, size = [], 0
         first = True
+        rows, end = 0, reader.line_num
         if not ndjson:
             parts.append("[")
         for row in reader:
+            start, end = end + 1, reader.line_num
             if not row:
                 continue
+            rows += 1
             line = "{" + ",".join([f"{n}:{encode(v)}" for n, v in zip(names, row, strict=False)])
             if len(row) > len(names):
                 # The row is damaged. Show it to the client, do not cut it silently.
                 line += ',"_extra":' + json.dumps(row[len(names) :])
+            if start != rows + 1:
+                # Blank lines or line breaks in a value: the client cannot calculate the CSV line.
+                line += f',"_line":{start}'
             line += "}"
             if ndjson:
                 line += "\n"

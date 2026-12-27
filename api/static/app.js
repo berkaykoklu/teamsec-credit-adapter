@@ -103,6 +103,85 @@ function barConfig(labels, datasets, { horizontal = false, stacked = false } = {
   };
 }
 
+// ---------- validation examples ----------
+
+/** A part of the bank file. The line numbers are those of the CSV. */
+function sheet(dataset, note, columns, rows) {
+  return el("figure.sheet",
+    el("figcaption", el("strong", `${label(dataset)} dosyası`), note ? ` · ${note}` : null),
+    el(rows.length > 8 ? "div.scroll.short" : "div.scroll", { tabIndex: 0, role: "region", "aria-label": `${label(dataset)} dosyasından satırlar` }, el("table",
+      el("thead", el("tr", el("th.line", { scope: "col" }, "Satır"),
+        columns.map((c) => el("th", { scope: "col" }, columnName(c.name), el("code", c.name))))),
+      el("tbody", rows.map((r) => (r.gap
+        ? el("tr", el("td.line", "?"), el("td.bad", { colSpan: columns.length }, r.gap))
+        : el("tr", el("th.line", { scope: "row" }, int.format(r.line)), columns.map((c) => {
+          const mark = c.mark?.(r);
+          const missing = !(c.name in r.values);
+          return el(mark ? `td.${mark}` : "td", missing ? "(yok)" : orEmpty(r.values[c.name]));
+        }))))))));
+}
+
+function example(ex) {
+  const rule = RULES[ex.rule] ?? {};
+  const rowsOf = (test) => ex.rows.filter((r) => r.values && test(r));
+  const isPlan = (r) => r.dataset === "payments" && (ex.dataset === "credits" || rule.planColumn);
+  const own = rowsOf((r) => !isPlan(r));
+  const plan = rowsOf(isPlan).sort((a, b) => a.values.installment_number - b.values.installment_number);
+  const parts = [];
+  if (rule.say) parts.push(el("p.say", rule.say(own[0]?.values ?? {}, ex, plan)));
+
+  if (own.length) {
+    const bad = rule.onlyBad?.(ex) ?? rule.bad ?? [ex.field];
+    const keys = ex.dataset === "payments" ? ["loan_account_number", "installment_number"] : ["loan_account_number"];
+    const names = [...new Set([...keys, ...(rule.bad ?? []), ...bad, ...(rule.compare ?? [])])].filter((n) => n && (n !== "_extra" || own.some((r) => n in r.values)));
+    parts.push(sheet(ex.dataset, ex.key, names.map((name) => ({ name, mark: () => (bad.includes(name) ? "bad" : rule.compare?.includes(name) ? "compare" : null) })), own));
+  }
+  if (plan.length) {
+    const marked = new Set(rule.mark?.(plan, ex));
+    const rows = [];
+    let next = 1;
+    for (const r of plan) {
+      const n = Number(r.values.installment_number);
+      if (rule.gaps && n > next) rows.push({ gap: n - next === 1 ? `${next}. taksit yok` : `${next}-${n - 1}. taksitler yok` });
+      next = n + 1;
+      rows.push(r);
+    }
+    const names = ["installment_number", "scheduled_payment_date", "actual_payment_date", "installment_status"];
+    parts.push(sheet("payments", `${ex.key}, ${int.format(plan.length)} taksit satırı${plan.every((r) => /^[KA]$/.test(r.values.installment_status)) ? ". K: ödenmiş, A: açık" : ""}`,
+      names.map((name) => ({ name, mark: (r) => (name === rule.planColumn && marked.has(r) ? "compare" : null) })), rows));
+  }
+  for (const r of ex.rows.filter((r) => r.text)) parts.push(el("figure.sheet", el("figcaption", `${label(r.dataset)} dosyası, satır ${int.format(r.line)}`), el("pre", r.text)));
+
+  const full = own[0];
+  if (full) {
+    const order = Object.keys(COLUMN_NAMES);
+    const place = (n) => (order.indexOf(n) + 1 || order.length + 1);
+    parts.push(el("details", el("summary", `${int.format(full.line)}. satırın tamamını göster`),
+      table([["Alan", ([n]) => columnName(n)], ["Dosyadaki sütun", ([n]) => n], ["Bankanın gönderdiği", ([, v]) => orEmpty(v), "wrap"]],
+        Object.entries(full.values).sort(([a], [b]) => place(a) - place(b)))));
+  }
+  return parts;
+}
+
+function ruleCard(group, examples) {
+  const rule = RULES[group.rule] ?? {};
+  const body = el("div.example", { "aria-live": "polite" });
+  const position = el("span.muted");
+  let at = 0;
+  const draw = () => {
+    body.replaceChildren(...example(examples[at]));
+    position.textContent = `Örnek ${at + 1} / ${examples.length}`;
+  };
+  const step = (d) => () => { at = (at + d + examples.length) % examples.length; draw(); };
+  if (examples.length) draw();
+  return el("section.panel.rule",
+    el("div.rule-head", status(group.severity), el("h2", label(group.rule)), el("span.count", `${int.format(group.count)} kayıt`)),
+    el("p", rule.what ?? null),
+    rule.fix ? el("p", el("strong", "Ne yapmalı? "), rule.fix) : null,
+    examples.length ? body : null,
+    examples.length > 1 ? el("div.row.pager", el("button", { onclick: step(-1), "aria-label": "Önceki örnek" }, "Önceki"), position, el("button", { onclick: step(1), "aria-label": "Sonraki örnek" }, "Sonraki")) : null);
+}
+
 const empty = () => panel("Henüz veri yok", "Önce kredi ve ödeme planı dosyalarını yükle, sonra sync başlat.",
   el("button.primary", { onclick: () => open("load") }, "Yükleme ekranına git"));
 
@@ -208,17 +287,21 @@ const views = {
     const rejected = run.status === "REJECTED";
     const head = panel("Son doğrulama", `${time(run.finished_at)}, ${int.format(run.credit_rows)} kredi, ${int.format(run.payment_rows)} ödeme satırı`,
       el("p", status(run.status), rejected ? " Veri ambarındaki eski veri korundu." : ""),
-      run.summary.length ? table([
-        ["Seviye", (r) => status(r.severity)], ["Kural", (r) => label(r.rule), "wrap"], ["Dosya", (r) => label(r.dataset)],
-        ["Alan", (r) => r.field], ["Adet", (r) => int.format(r.count), "num"],
-      ], run.summary) : el("p", "Hiç sorun bulunmadı."));
+      run.summary.length ? el("ul.legend",
+        el("li", status("ERROR"), " Yükleme durur, eski veri kalır."),
+        el("li", status("CORRECTED"), " Yükleme durmaz. Yeni değer kaydedilir, bankanın değeri de saklanır."),
+        el("li", status("WARNING"), " Yükleme durmaz. Değer şüpheli, kontrol et."),
+        el("li", el("span.key.bad"), " Sorunlu hücre ", el("span.key.compare"), " Karşılaştırılan hücre")) : el("p", "Hiç sorun bulunmadı."));
+    const same = (a) => (b) => ["severity", "rule", "dataset", "field"].every((k) => a[k] === b[k]);
+    const cards = run.summary.map((g) => ruleCard(g, run.examples.filter(same(g))));
     const formats = Object.entries(run.formats).map(([k, n]) => { const [field, format] = k.split("|"); return { field, format, n }; });
     return [
       head,
-      run.issues.length ? panel("Örnek satırlar", "Her kural için en çok 100 satır gösterilir.", table([
+      ...cards,
+      run.issues.length ? panel("Bütün örnekler", null, el("details", el("summary", `${int.format(run.issues.length)} satırı listele (her kural için en çok 100)`), table([
         ["Seviye", (r) => status(r.severity)], ["Kural", (r) => label(r.rule), "wrap"], ["Kredi no", (r) => r.record_key],
-        ["Satır", (r) => int.format(r.row), "num"], ["Alan", (r) => r.field], ["Gelen değer", (r) => r.raw_value ?? "(boş)", "wrap"], ["Yeni değer", (r) => r.corrected_value ?? "", "wrap"],
-      ], run.issues)) : null,
+        ["Kayıt no", (r) => (r.row ? int.format(r.row) : ""), "num"], ["Alan", (r) => r.field], ["Gelen değer", (r) => r.raw_value ?? "(boş)", "wrap"], ["Yeni değer", (r) => r.corrected_value ?? "", "wrap"],
+      ], run.issues))) : null,
       panel("Bulunan formatlar", "Hepsi tek formata çevrildi: tarih YYYY-MM-DD, oran ondalık sayı.", table([
         ["Alan", (r) => r.field], ["Format", (r) => r.format], ["Adet", (r) => int.format(r.n), "num"],
       ], formats)),

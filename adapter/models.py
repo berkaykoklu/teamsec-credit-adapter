@@ -49,6 +49,7 @@ class SyncRun(models.Model):
     corrected_count = models.IntegerField(default=0)
     summary = models.JSONField(default=list)
     formats = models.JSONField(default=dict)
+    examples = models.JSONField(default=list)  # source rows for a few issues of each rule
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True)
     finished_at = models.DateTimeField(null=True)
